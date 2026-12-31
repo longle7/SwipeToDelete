@@ -1,27 +1,34 @@
 #!/bin/bash
-# Runs the UI smoke test on a fresh simulator with sample photos and photo access. Needs a Mac (CI).
+# Runs the UI smoke tests on a fresh simulator with sample photos. Needs a Mac (CI). The tests allow photo access
+# themselves: `simctl privacy grant` has no effect here.
 # Screenshots end up in $OUT/screenshots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${RUNNER_TEMP:-/tmp}/ui"
-BUNDLE_ID=com.longledev.swipetodelete
 rm -rf "$OUT" && mkdir -p "$OUT"
 
-# The simulator starts up while Xcode builds.
+# Build first, then start the simulator: a new one keeps every core busy for minutes, and doing both at once took 13
+# minutes instead of 9. The iOS version makes no difference (26.2, 26.4 and 26.5 were timed).
+xcodebuild build-for-testing -quiet -project SwipeToDelete.xcodeproj -scheme SwipeToDelete \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath "$OUT/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+
 device=$(xcrun simctl create smoke "iPhone 17")
 trap 'xcrun simctl delete "$device"' EXIT
 xcrun simctl boot "$device"
-
-common=(-project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" -derivedDataPath "$OUT/build")
-xcodebuild build-for-testing -quiet "${common[@]}" CODE_SIGNING_ALLOWED=NO
-
 xcrun simctl bootstatus "$device"
 xcrun simctl addmedia "$device" UITests/Fixtures/*
 xcrun simctl install "$device" "$OUT/build/Build/Products/Debug-iphonesimulator/SwipeToDelete.app"
-xcrun simctl privacy "$device" grant photos "$BUNDLE_ID"
+# A new simulator goes on working for minutes after it says it has started, and tests time out meanwhile.
+for _ in $(seq 40); do
+  idle=$(top -l 2 -n 0 -s 2 | awk '/CPU usage/ { idle = int($7) } END { print idle }')
+  echo "CPU idle: $idle%"
+  [ "$idle" -ge 60 ] && break
+  sleep 3
+done
 
 status=0
-xcodebuild test-without-building "${common[@]}" -parallel-testing-enabled NO -resultBundlePath "$OUT/result.xcresult" || status=$?
+xcodebuild test-without-building -project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" \
+  -derivedDataPath "$OUT/build" -parallel-testing-enabled NO -resultBundlePath "$OUT/result.xcresult" || status=$?
 
 # Attachments come out with random file names; the manifest has the real ones.
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/screenshots" || true
