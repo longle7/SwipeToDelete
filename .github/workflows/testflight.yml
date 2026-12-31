@@ -7,12 +7,19 @@ name: TestFlight
 # Options: -f testers=internal (internal testers only; no review needed), -f build=6 (send an existing build to
 # testers instead of building a new one). Free for public repositories, so no Mac of your own is needed.
 #
-# Needs three repository secrets from an App Store Connect API key (Users and Access -> Integrations), set from
-# your own terminal; never commit the .p8:
+# Before the first run, the app must exist in App Store Connect with this bundle ID, or the upload fails.
+#
+# Needs three secrets from an App Store Connect API key (Users and Access -> Integrations -> Team Keys, with the Admin
+# role: automatic signing for distribution is refused to lower ones). They belong in the `testflight` environment, which
+# only main can use, and not in the repository's own secrets, which a workflow on any unmerged branch could read. Set them
+# from your own terminal with `gh secret set <name> --env testflight`; never commit the .p8:
 #   ASC_KEY_ID        the key's ID
 #   ASC_ISSUER_ID     the Issuer ID shown above the keys list
 #   ASC_PRIVATE_KEY   the contents of AuthKey_<ID>.p8
 # Signing is automatic: Xcode uses the key to fetch certificates and profiles from Apple, so none are stored here.
+#
+# If only the last step fails, start the workflow again with -f build=<number>. "Re-run jobs" would upload the same build
+# number twice, which Apple refuses.
 #
 # Run it one at a time with Forge's and NextTrain's: they share the Apple team (see free-development-certificates.mjs).
 
@@ -41,6 +48,7 @@ permissions:
 
 jobs:
   upload:
+    environment: testflight # holds the secrets; only main may use it
     runs-on: macos-26 # Xcode 26 / iOS 26 SDK: what App Store Connect requires for uploads
     timeout-minutes: 90 # about 15 to build and upload, then up to 45 waiting for Apple's processing
     steps:
