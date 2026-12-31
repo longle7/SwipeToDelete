@@ -1,23 +1,258 @@
 import XCTest
 
-/// Runs on a simulator that UITests/run.sh has filled with sample photos and given photo access.
+/// Runs on a simulator that UITests/run.sh has filled with sample photos and given photo access: March 11-13 and
+/// July 14-16, 2024, next to the simulator's own photos in other months. Deleting is permanent there, so only
+/// `testDeletingFromTheBin` deletes, and only in July. That way the tests can run in any order.
 @MainActor
 final class SmokeTests: XCTestCase {
     private let app = XCUIApplication()
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     override func setUp() async throws {
         continueAfterFailure = false
     }
 
-    func testLaunches() {
-        app.launch()
-        XCTAssertTrue(app.navigationBars["Swipe to Delete"].waitForExistence(timeout: 30))
-        screenshot("01-home")
+    /// What was on the screen when a test failed, as a picture and as the element tree.
+    override func tearDown() async throws {
+        guard let testRun, testRun.totalFailureCount > 0 else { return }
+        let test = name.filter(\.isLetter)
+        screenshot("failed-\(test)")
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "failed-\(test)-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
     }
 
-    /// Saved to the "screenshots" artifact of the CI run: the only way to see the app without a Mac.
+    func testReviewingAMonthAndReopeningTheApp() {
+        launch("--fresh-progress")
+        expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("month-2024-07", value: "0 of ? reviewed")    // 2 or 3: the other test deletes one
+        expect("home-bin", value: "0 photos")
+        screenshot("01-home")
+
+        expect("month-2024-03").tap()
+        expectDeck(left: 3, card: "March 13")
+        let undo = element("deck-undo")
+        XCTAssertFalse(undo.isEnabled, "There's nothing to undo yet")
+        screenshot("02-deck")
+
+        swipeCard(from: 0.8, to: 0.2, screenshotWhileHeld: "03-deck-swiping-left")
+        expectDeck(left: 2, card: "March 12")
+        XCTAssertTrue(undo.isEnabled)
+        screenshot("04-deck-after-swipe")
+
+        // Swiping right also means "go back": on iOS 26 from anywhere on the screen, before that from its left edge.
+        for start in [0.3, 0.01] {
+            swipeCard(from: start, to: start + 0.6)
+            XCTAssertFalse(element("home-bin").waitForExistence(timeout: 2), "Swiping right from \(start) went back to Home")
+            expectDeck(left: 1, card: "March 11")
+            undo.tap()
+            expectDeck(left: 2, card: "March 12")
+        }
+        undo.tap()
+        expectDeck(left: 3, card: "March 13")
+        XCTAssertFalse(undo.isEnabled, "Every decision is undone")
+
+        expect("deck-delete").tap()
+        expectDeck(left: 2, card: "March 12")
+        expect("deck-delete").tap()
+        expectDeck(left: 1, card: "March 11")
+        expect("deck-back").tap()
+        expect("month-2024-03", value: "2 of 3 reviewed")
+        expect("home-bin", value: "2 photos").tap()
+        expect("bin-rescue", label: "Keep photo from March 13, 2024*").tap()
+        expect("bin-delete", label: "Delete 1 photo")
+        leaveBin()
+        expect("month-2024-03", value: "2 of 3 reviewed")
+        expect("home-bin", value: "1 photo")
+
+        app.terminate()
+        launch()
+        expect("month-2024-03", value: "2 of 3 reviewed")
+        expect("home-bin", value: "1 photo")
+        screenshot("05-home-reopened")
+
+        expect("month-2024-03").tap()
+        expectDeck(left: 1, card: "March 11")
+        XCTAssertFalse(undo.isEnabled, "Undo only goes back to when the deck was opened")
+        screenshot("06-deck-last-photo")
+        expect("deck-keep").tap()
+        expect("deck-finished")
+        XCTAssertFalse(element("deck-delete").isEnabled)
+        XCTAssertFalse(element("deck-keep").isEnabled)
+        screenshot("07-deck-finished")
+
+        expect("deck-open-bin").tap()
+        expectPhoto("bin-cell", "March 12")
+        expect("bin-delete", label: "Delete 1 photo")
+        leaveBin()
+        expect("deck-finished")
+        undo.tap()
+        expectDeck(left: 1, card: "March 11")
+    }
+
+    func testDeletingFromTheBin() {
+        launch("--fresh-progress")
+        expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("month-2024-07", value: "0 of 3 reviewed")
+        expect("home-bin", value: "0 photos").tap()
+        expect("bin-empty")
+        XCTAssertFalse(element("bin-delete").exists, "An empty bin has nothing to delete")
+        screenshot("11-bin-empty")
+        leaveBin()
+
+        expect("month-2024-07").tap()
+        expectDeck(left: 3, card: "July 16")
+        expect("deck-delete").tap()
+        expectDeck(left: 2, card: "July 15")
+        expect("deck-delete").tap()
+        expectDeck(left: 1, card: "July 14")
+        expect("deck-back").tap()
+        expect("month-2024-07", value: "2 of 3 reviewed")
+        expect("home-bin", value: "2 photos").tap()
+        expectPhoto("bin-cell", "July 16")
+        expectPhoto("bin-cell", "July 15")
+        expect("bin-explanation")
+        expect("bin-delete", label: "Delete 2 photos")
+        screenshot("12-bin")
+
+        expect("bin-rescue", label: "Keep photo from July 16, 2024*").tap()
+        let delete = expect("bin-delete", label: "Delete 1 photo")
+        delete.tap()
+        answerDeleteDialog(allow: false, screenshot: "13-delete-dialog")
+        XCTAssertTrue(delete.wait(for: \.isEnabled, toEqual: true, timeout: 60), "The app still waits for Photos")
+        let alert = app.alerts.firstMatch
+        if alert.waitForExistence(timeout: 5) {
+            XCTFail("Don't Allow was shown as an error: \(alert.staticTexts.allElementsBoundByIndex.map { $0.label })")
+        }
+        expectPhoto("bin-cell", "July 15")
+        screenshot("14-bin-after-dont-allow")
+
+        delete.tap()
+        answerDeleteDialog(allow: true, screenshot: "15-delete-dialog-again")
+        expect("bin-empty", timeout: 60)
+        leaveBin()
+        // With the bin empty, one photo gone and one still reviewed, it was the marked one that went, not the rescued one.
+        expect("month-2024-07", value: "1 of 2 reviewed")
+        expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("home-bin", value: "0 photos")
+        screenshot("16-home-after-delete")
+    }
+
+    // MARK: Steps
+
+    /// Opens the app and waits for Home with both sample months.
+    private func launch(_ arguments: String...) {
+        app.launchArguments = arguments
+        app.launch()
+        expect("home-bin", timeout: 120)
+        for id in ["month-2024-03", "month-2024-07"] where !element(id).waitForExistence(timeout: 30) {
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'month-'")).allElementsBoundByIndex
+            XCTFail("""
+                No \(id). Maybe the simulator didn't keep the dates of the sample photos. \
+                It has \(rows.map { "\($0.identifier) (\($0.value ?? ""))" })
+                """)
+        }
+    }
+
+    /// Drags the top card between two points given as fractions of its width. The screenshot is taken by a timer, because
+    /// XCUITest only returns once the finger is up. If timers don't run during a drag, that screenshot is missing.
+    private func swipeCard(from start: Double, to end: Double, screenshotWhileHeld shot: String? = nil) {
+        let card = expect("deck-card")
+        // ponytail: assumes the drag starts within 5 seconds of the call. If the picture shows no drag, hold longer.
+        let timer = shot.map { shot in
+            Timer(timeInterval: 6, repeats: false) { [self] _ in
+                MainActor.assumeIsolated { screenshot(shot) }
+            }
+        }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        card.coordinate(withNormalizedOffset: CGVector(dx: start, dy: 0.5)).press(
+            forDuration: 0.05,
+            thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.5)),
+            withVelocity: .default,
+            thenHoldForDuration: shot == nil ? 0 : 8
+        )
+        timer?.invalidate()
+    }
+
+    private func leaveBin() {
+        app.navigationBars["Review Bin"].buttons.firstMatch.tap()
+    }
+
+    /// Answers Apple's question before a deletion. Which process shows it and what its buttons say isn't documented, so this
+    /// looks in SpringBoard and in the app, and taps only labels it knows. The app's own Delete button is left out.
+    private func answerDeleteDialog(allow: Bool, screenshot name: String) {
+        let yes = NSPredicate(
+            format: "label MATCHES[c] %@ AND NOT identifier BEGINSWITH 'bin-'",
+            "allow|delete( (\\d+|this|these))?( (photo|item)s?)?"
+        )
+        let no = NSPredicate(format: "label MATCHES[c] %@", "don.t (allow|delete)|cancel")
+        var host: XCUIApplication?
+        for _ in 0..<30 where host == nil {
+            host = [springboard, app].first {
+                $0.buttons.matching(no).firstMatch.waitForExistence(timeout: 1) && $0.buttons.matching(yes).firstMatch.exists
+            }
+        }
+        screenshot(name)
+        guard let host else {
+            return XCTFail("""
+                Apple's delete dialog isn't in SpringBoard or the app, or its buttons have other names.
+                SpringBoard:
+                \(springboard.debugDescription)
+                App:
+                \(app.debugDescription)
+                """)
+        }
+        host.buttons.matching(allow ? yes : no).firstMatch.tap()
+    }
+
+    // MARK: Checks
+
+    /// The element with this identifier and, if given, this label and value. `*` and `?` are wildcards in those two.
+    private func element(_ id: String, label: String? = nil, value: String? = nil) -> XCUIElement {
+        var conditions = [NSPredicate(format: "identifier == %@", id)]
+        if let label { conditions.append(NSPredicate(format: "label LIKE %@", label)) }
+        if let value { conditions.append(NSPredicate(format: "value LIKE %@", value)) }
+        return app.descendants(matching: .any)
+            .matching(NSCompoundPredicate(andPredicateWithSubpredicates: conditions)).firstMatch
+    }
+
+    /// Waits for that element. The limits are long because a CI simulator can be very slow; they cost time only on failure.
+    @discardableResult
+    private func expect(
+        _ id: String, label: String? = nil, value: String? = nil, timeout: TimeInterval = 30,
+        file: StaticString = #filePath, line: UInt = #line
+    ) -> XCUIElement {
+        let match = element(id, label: label, value: value)
+        if !match.waitForExistence(timeout: timeout) {
+            let wanted = [label, value].compactMap { $0 }.joined(separator: ", ")
+            let seen = app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
+                .map { "\($0.label), \($0.value ?? "")" }
+            XCTFail("Expected \(id) \(wanted), found \(seen)", file: file, line: line)
+        }
+        return match
+    }
+
+    private func expectDeck(left: Int, card day: String, file: StaticString = #filePath, line: UInt = #line) {
+        expect("deck-left", label: "\(left) left", file: file, line: line)
+        expectPhoto("deck-card", day, file: file, line: line)
+    }
+
+    /// Waits for a "deck-card" or "bin-cell" and for its picture, so that no screenshot shows a spinner.
+    private func expectPhoto(_ id: String, _ day: String, file: StaticString = #filePath, line: UInt = #line) {
+        let label = "photo from \(day), 2024*"
+        let photo = expect(id, label: label, file: file, line: line)
+        XCTAssertTrue(
+            element(id, label: label, value: "Loading").waitForNonExistence(timeout: 60),
+            "\(id): the picture of \(day) is still loading after a minute", file: file, line: line
+        )
+        XCTAssertEqual(photo.value as? String ?? "", "", "\(id): no picture of \(day)", file: file, line: line)
+    }
+
+    /// Saved to the "screenshots" artifact of the CI run: the only way to see the app without a Mac. It shows the whole
+    /// screen, because Apple's dialog may not belong to the app. run.sh cuts names at the first underscore.
     private func screenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

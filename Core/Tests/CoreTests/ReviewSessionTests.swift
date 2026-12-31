@@ -124,6 +124,17 @@ private func openSession(_ decisions: [String: Decision] = [:]) -> ReviewSession
     #expect(session.bin.isEmpty)
 }
 
+@Test func undoAfterARescueBringsThePhotoBackUndecided() {
+    var session = openSession()
+    session.decide(.delete, a)
+    session.rescue(a)
+    session.undo()
+    #expect(session.deck == [a, b, c, d])
+    #expect(session.decisions.isEmpty)
+    #expect(session.bin.isEmpty)
+    #expect(!session.canUndo)
+}
+
 @Test func aSecondDeleteCannotStartWhileOneRuns() {
     var session = openSession(["a": .delete])
     #expect(session.beginDelete() == ["a"])

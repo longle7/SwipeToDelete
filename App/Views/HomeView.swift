@@ -32,7 +32,7 @@ struct HomeView: View {
             }
         }
         .onChange(of: library.access) {
-            // Only Home explains missing access; an emptied deck would claim that everything is reviewed.
+            // Only Home explains missing access; an emptied deck would just say "All done".
             if library.access == .denied { path = [] }
         }
         // Both alerts are here because their news can arrive on any screen.

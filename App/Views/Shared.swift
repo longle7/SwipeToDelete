@@ -37,7 +37,7 @@ struct PhotoImage: View {
                     .accessibilityElement()
                     .accessibilityAddTraits(.isImage)
                     .accessibilityLabel(item.spokenName)
-                    .accessibilityValue(failed ? "Couldn't be loaded" : "")
+                    .accessibilityValue(status)
                     .accessibilityIdentifier(identifier)
 
                 picture
@@ -64,6 +64,11 @@ struct PhotoImage: View {
             }
         }
         .onDisappear { image = nil }    // a lazy grid may keep the cells it made
+    }
+
+    private var status: String {
+        if failed { return "Couldn't be loaded" }
+        return image == nil ? "Loading" : ""
     }
 
     @ViewBuilder private var picture: some View {

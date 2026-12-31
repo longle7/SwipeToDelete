@@ -86,7 +86,7 @@ struct DeckView: View {
         ContentUnavailableView {
             Label("All done", systemImage: "checkmark.circle")
         } description: {
-            Text("Every photo here is reviewed.")
+            Text("There's nothing left to review here.")
                 .accessibilityIdentifier("deck-finished")
         } actions: {
             Button("Open Review Bin", action: openBin)
