@@ -18,7 +18,7 @@ final class PhotoLibrary {
     private(set) var access: Access = Access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
     /// False until the first reading of the library
     private(set) var isLoaded = false
-    /// The latest choices aren't on disk.
+    /// The latest choices aren't on disk. While `isLoaded` is false: the saved progress can't be read right now.
     private(set) var saveFailed = false
     private(set) var deletePhase: DeletePhase = .idle
     /// The view sets nil when its alert closes.
@@ -28,26 +28,18 @@ final class PhotoLibrary {
 
     private let file: ProgressFile
     private let reader = LibraryReader()
-    /// False if the old progress couldn't be read or set aside: saving would destroy it.
-    private var maySave = true
+    /// Until then nothing can be decided or saved, so choices never replace progress that hasn't been read.
+    private var isProgressLoaded = false
     private var unsaved = false
     private var saving: Task<Void, Never>?
 
-    /// Loads the saved progress, so that nothing can be decided, and saved over it, before that.
+    /// Leaves reading the progress to `refresh`: iOS may start the app before the first unlock, when the file is locked.
     init() {
         let url = URL.applicationSupportDirectory.appending(path: "progress.json")
         file = ProgressFile(url: url)
         #if DEBUG
         if CommandLine.arguments.contains("--fresh-progress") { try? FileManager.default.removeItem(at: url) }
         #endif
-        do {
-            let decisions = try file.load()
-            session = ReviewSession(decisions: decisions ?? [:])
-            progressWasUnreadable = decisions == nil
-        } catch {
-            maySave = false
-            saveFailed = true
-        }
         reader.onChange = { [weak self] snapshot, hasFullAccess in
             self?.apply(snapshot, hasFullAccess: hasFullAccess)
         }
@@ -55,19 +47,35 @@ final class PhotoLibrary {
 
     // MARK: Library
 
-    /// Asks for access if never asked, then reads the library.
+    /// Loads the saved progress if that hasn't worked yet, asks for access if never asked, then reads the library.
     func refresh() async {
+        loadProgress()
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined {
             status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
         access = Access(status)
-        guard access == .limited || access == .full else { return }
+        // Without the progress there are no months to open, so nothing can be decided. The next refresh tries again.
+        guard isProgressLoaded, access == .limited || access == .full else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             reader.read { snapshot, hasFullAccess in
                 self.apply(snapshot, hasFullAccess: hasFullAccess)
                 continuation.resume()
             }
+        }
+    }
+
+    /// Works at most once, and in one step on the main actor, so it can't replace choices made since.
+    private func loadProgress() {
+        guard !isProgressLoaded else { return }
+        do {
+            let decisions = try file.load()
+            session = ReviewSession(decisions: decisions ?? [:])
+            progressWasUnreadable = decisions == nil
+            isProgressLoaded = true
+            saveFailed = false
+        } catch {
+            saveFailed = true
         }
     }
 
@@ -111,7 +119,7 @@ final class PhotoLibrary {
     /// Writes the whole file in the background. If a save is running, one more follows it with the newest decisions, so
     /// saves never overlap or run out of order.
     private func save() {
-        guard maySave else { return }
+        guard isProgressLoaded else { return }
         unsaved = true
         guard saving == nil else { return }
         saving = Task {
@@ -142,7 +150,9 @@ final class PhotoLibrary {
         guard !batch.isEmpty else { return }
         deletePhase = .waiting
         Task {
-            save()
+            // Every choice starts its own save, so waiting is enough unless the last one failed. Not writing again lets
+            // someone with a full iPhone delete what's already marked on disk.
+            if saveFailed { save() }
             await saving?.value
             guard !saveFailed else {
                 session.endDelete()
@@ -157,9 +167,8 @@ final class PhotoLibrary {
                 if !Task.isCancelled { deletePhase = .unanswered }
             }
             let (deleted, problem) = await Self.delete(batch)
-            timer.cancel()
-
             reader.read { snapshot, hasFullAccess in
+                timer.cancel()    // not before: reading the library can hang too
                 self.apply(snapshot, hasFullAccess: hasFullAccess, deleted: deleted)
                 self.session.endDelete()
                 self.deletePhase = .idle

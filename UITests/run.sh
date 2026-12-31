@@ -1,10 +1,10 @@
 #!/bin/bash
-# Runs the UI smoke test on a fresh simulator with sample photos and photo access. Needs a Mac (CI).
+# Runs the UI smoke tests on a fresh simulator with sample photos. Needs a Mac (CI). The tests allow photo access
+# themselves: `simctl privacy grant` has no effect here.
 # Screenshots end up in $OUT/screenshots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${RUNNER_TEMP:-/tmp}/ui"
-BUNDLE_ID=com.longledev.swipetodelete
 rm -rf "$OUT" && mkdir -p "$OUT"
 
 # Build first, then start the simulator: a new one keeps every core busy for minutes, and doing both at once took 13
@@ -18,10 +18,13 @@ xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device"
 xcrun simctl addmedia "$device" UITests/Fixtures/*
 xcrun simctl install "$device" "$OUT/build/Build/Products/Debug-iphonesimulator/SwipeToDelete.app"
-xcrun simctl privacy "$device" grant photos "$BUNDLE_ID"
-# The first launch on a new simulator is slow enough to time out inside a test, so get it over with here.
-xcrun simctl launch "$device" "$BUNDLE_ID"
-xcrun simctl terminate "$device" "$BUNDLE_ID" || true
+# A new simulator goes on working for minutes after it says it has started, and tests time out meanwhile.
+for _ in $(seq 40); do
+  idle=$(top -l 2 -n 0 -s 2 | awk '/CPU usage/ { idle = int($7) } END { print idle }')
+  echo "CPU idle: $idle%"
+  [ "$idle" -ge 60 ] && break
+  sleep 3
+done
 
 status=0
 xcodebuild test-without-building -project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" \

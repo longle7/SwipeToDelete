@@ -13,13 +13,19 @@ public struct ProgressFile: Sendable {
         self.url = url
     }
 
-    /// `[:]` if there's no file yet. An unreadable file is renamed, never deleted, and gives nil. Throws if it can't be
-    /// renamed either: don't save then, or the file is lost.
+    /// `[:]` if there's no file yet. A damaged file is renamed, never deleted, and gives nil.
+    ///
+    /// Throws, and leaves the file where it is, if it can't be read right now (iOS locks it between a restart and the first
+    /// unlock) or can't be renamed. Don't save then, or the progress in it is lost. A later try may work.
     public func load() throws -> [String: Decision]? {
+        let data: Data
         do {
-            return try JSONDecoder().decode(Contents.self, from: Data(contentsOf: url)).decisions
+            data = try Data(contentsOf: url)
         } catch CocoaError.fileReadNoSuchFile {
             return [:]
+        }
+        do {
+            return try JSONDecoder().decode(Contents.self, from: data).decisions
         } catch {
             let name = "progress-unreadable-\(Int(Date().timeIntervalSince1970)).json"
             try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent(name))

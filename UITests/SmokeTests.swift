@@ -1,8 +1,8 @@
 import XCTest
 
-/// Runs on a simulator that UITests/run.sh has filled with sample photos and given photo access: March 11-13 and
-/// July 14-16, 2024, next to the simulator's own photos in other months. Deleting is permanent there, so only
-/// `testDeletingFromTheBin` deletes, and only in July. That way the tests can run in any order.
+/// Runs on a new simulator that UITests/run.sh has filled with sample photos: March 11-13 and July 14-16, 2024, next to
+/// the simulator's own photos in other months. Deleting is permanent there, so only `testDeletingFromTheBin` deletes, and
+/// only in July. That way the tests can run in any order.
 @MainActor
 final class SmokeTests: XCTestCase {
     private let app = XCUIApplication()
@@ -53,7 +53,9 @@ final class SmokeTests: XCTestCase {
         expectDeck(left: 3, card: "March 13")
         XCTAssertFalse(undo.isEnabled, "Every decision is undone")
 
-        expect("deck-delete").tap()
+        // From here on nothing is undone unless it's decided again, so the bin and the counts show what each swipe and
+        // each button really did.
+        swipeCard(from: 0.8, to: 0.2)
         expectDeck(left: 2, card: "March 12")
         expect("deck-delete").tap()
         expectDeck(left: 1, card: "March 11")
@@ -76,7 +78,7 @@ final class SmokeTests: XCTestCase {
         expectDeck(left: 1, card: "March 11")
         XCTAssertFalse(undo.isEnabled, "Undo only goes back to when the deck was opened")
         screenshot("06-deck-last-photo")
-        expect("deck-keep").tap()
+        swipeCard(from: 0.3, to: 0.9)
         expect("deck-finished")
         XCTAssertFalse(element("deck-delete").isEnabled)
         XCTAssertFalse(element("deck-keep").isEnabled)
@@ -89,6 +91,11 @@ final class SmokeTests: XCTestCase {
         expect("deck-finished")
         undo.tap()
         expectDeck(left: 1, card: "March 11")
+        expect("deck-keep").tap()
+        expect("deck-finished")
+        expect("deck-back").tap()
+        expect("month-2024-03", value: "3 of 3 reviewed")
+        expect("home-bin", value: "1 photo")
     }
 
     func testDeletingFromTheBin() {
@@ -141,10 +148,14 @@ final class SmokeTests: XCTestCase {
 
     // MARK: Steps
 
-    /// Opens the app and waits for Home with both sample months.
+    /// Opens the app and waits for Home with both sample months. Only the first launch on a simulator asks for photo access.
     private func launch(_ arguments: String...) {
         app.launchArguments = arguments
         app.launch()
+        let first = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'home-bin' OR identifier == 'home-not-asked'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 120), "The app shows neither Home nor that it needs photo access")
+        if element("home-not-asked").exists { allowPhotoAccess() }
         expect("home-bin", timeout: 120)
         for id in ["month-2024-03", "month-2024-07"] where !element(id).waitForExistence(timeout: 30) {
             let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'month-'")).allElementsBoundByIndex
@@ -153,6 +164,17 @@ final class SmokeTests: XCTestCase {
                 It has \(rows.map { "\($0.identifier) (\($0.value ?? ""))" })
                 """)
         }
+    }
+
+    /// Apple's question belongs to SpringBoard and covers the app.
+    private func allowPhotoAccess() {
+        let allow = springboard.buttons["Allow Full Access"].firstMatch
+        let isAsking = allow.waitForExistence(timeout: 60)
+        screenshot("00-photo-access")
+        guard isAsking else {
+            return XCTFail("SpringBoard has no \"Allow Full Access\" button:\n\(springboard.debugDescription)")
+        }
+        allow.tap()
     }
 
     /// Drags the top card between two points given as fractions of its width. The screenshot is taken by a timer, because

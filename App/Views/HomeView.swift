@@ -62,6 +62,14 @@ struct HomeView: View {
 
     @ViewBuilder private var content: some View {
         switch library.access {
+        // Before the others: the progress is read before access is asked for.
+        case let access where access != .denied && !library.isLoaded && library.saveFailed:
+            ContentUnavailableView {
+                Label("Your saved progress can't be read right now", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("Nothing is lost. Close this app and open it again, or restart your iPhone.")
+                    .accessibilityIdentifier("home-progress-locked")
+            }
         case .notAsked:
             ContentUnavailableView {
                 Label("Allow access to your photos", systemImage: "photo.stack")

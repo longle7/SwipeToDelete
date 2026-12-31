@@ -119,7 +119,7 @@ private struct SaveFailedBanner: View {
     @Environment(PhotoLibrary.self) private var library
 
     var body: some View {
-        if library.saveFailed {
+        if library.saveFailed && library.isLoaded {    // before that, Home says the progress can't be read
             Label(
                 "Your latest choices aren't saved. Your iPhone's storage may be full.",
                 systemImage: "exclamationmark.triangle.fill"

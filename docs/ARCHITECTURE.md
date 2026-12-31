@@ -80,17 +80,17 @@ final class PhotoLibrary {
     enum DeletePhase { case idle, waiting, unanswered }
     enum DeleteProblem: Equatable { case notSaved, failed(code: String) }   // code: "PHPhotosErrorDomain 3301"
 
-    init()                                                  // loads the saved progress
+    init()                                                  // doesn't read the saved progress; refresh() does
 
     private(set) var session: ReviewSession
     private(set) var access: Access
-    private(set) var isLoaded: Bool                         // false until the first reading of the library
-    private(set) var saveFailed: Bool                       // the latest choices aren't on disk
+    private(set) var isLoaded: Bool                         // false until the progress and the library have been read
+    private(set) var saveFailed: Bool                       // the latest choices aren't on disk; while !isLoaded: progress can't be read
     private(set) var deletePhase: DeletePhase
     var deleteProblem: DeleteProblem?                       // the view sets nil when its alert closes
     var progressWasUnreadable: Bool                         // the view sets false when its alert closes
 
-    func refresh() async                                    // asks for access if never asked, then reads the library
+    func refresh() async                                    // loads the progress, asks for access if never asked, reads the library
     func selectMorePhotos()                                 // Apple's picker for limited access
 
     func openDeck(_ id: Month.ID)
@@ -121,7 +121,10 @@ to load, 0.002 s for a swipe in memory. So:
 - Every change starts a background save of the whole file. If one is already running, one more follows with the newest state;
   saves never overlap or run out of order. A crash can lose the last swipe or two, and those photos just come up again.
 - A failed save sets `saveFailed`. Because each save writes everything, the next one that works repairs it.
-- Loading runs in `init()`, before anything can be decided, so an empty session can never overwrite the file.
+- Loading runs at the start of `refresh()`, not in `init()`: iOS may start the app before the first unlock after a restart, when
+  the file is locked. It succeeds once per launch, in one step on the main actor. Until then the library isn't read, so nothing
+  can be decided, and nothing is saved. So choices never overwrite a file that hasn't been read, and loading never replaces
+  choices.
 - Limit: every swipe rewrites the file. If that proves too much on a real library, append single decisions to a log instead.
 
 **Unreadable file.** `load()` returns:
@@ -129,8 +132,8 @@ to load, 0.002 s for a swipe in memory. So:
 | Situation | Result |
 |---|---|
 | No file yet (only a "no such file" error counts) | `[:]` |
-| Can't be read or decoded | Renames it to `progress-unreadable-<unix time>.json` and returns `nil`. The app starts with no decisions and sets `progressWasUnreadable` |
-| Can't be renamed either | Throws. The app starts with no decisions, sets `saveFailed`, and saves nothing during this run, so the file survives |
+| Can be read but not decoded | Renames it to `progress-unreadable-<unix time>.json` and returns `nil`. The app starts with no decisions and sets `progressWasUnreadable` |
+| Can't be read right now, or is damaged and can't be renamed | Throws and leaves the file in place. `isLoaded` stays false, `saveFailed` is set and nothing is saved. The next `refresh()` tries again |
 
 ## When a decision may be forgotten
 
@@ -168,12 +171,15 @@ snapshot in the same change, or their marks get forgotten.
 `deleteMarked()`:
 1. `beginDelete()` fixes the batch. It returns `[]` while a delete is running, which is what prevents a second one. `deletePhase`
    becomes `.waiting`.
-2. Wait for a save of the current decisions. If it fails: `endDelete()`, `.idle`, `deleteProblem = .notSaved`. PhotoKit isn't
-   called.
+2. If the last save failed, start another. Then wait for any running save. If it failed: `endDelete()`, `.idle`,
+   `deleteProblem = .notSaved`. PhotoKit isn't called. Marks already on disk aren't written again, so a full iPhone can still
+   delete them.
 3. Fetch the batch's assets and call `performChanges` with `deleteAssets` once. If none exist any more, skip to step 5.
-4. After **30 seconds** without an answer, `deletePhase` becomes `.unanswered`. Nothing is cancelled.
-5. On an answer, early or late, read a new snapshot. Then in one step on the main actor: `update` (with `deleted:` the batch only
-   if the answer was success), `endDelete()`, `.idle`. The message disappears by itself.
+4. After **30 seconds** without an answer and the new reading that follows it, `deletePhase` becomes `.unanswered`. Nothing is
+   cancelled.
+5. On an answer, early or late, read a new snapshot. Then in one step on the main actor: `update` (with `deleted:` only if the
+   answer was success, and only the photos that were found and handed to PhotoKit), `endDelete()`, `.idle`. The message
+   disappears by itself.
 
 | Answer | Shown | Marks |
 |---|---|---|
@@ -213,8 +219,9 @@ A photo can always be decided, whether its image is loading, failed or never arr
   ignored.
 - Keep the drag offset in the card's own `@State`. Give each month row its own view that calls `reviewedCount`, so only visible
   rows count (about 1 ms, against 11 ms for the whole library).
-- States: `denied` → explanation and Settings button; `!isLoaded` → progress; no months → "No photos"; `limited` → a note and
-  "Select More"; `saveFailed` → a banner that the latest choices aren't saved and storage may be full.
+- States: `denied` → explanation and Settings button; `!isLoaded` → progress, or if `saveFailed` too, that the saved progress
+  can't be read right now; no months → "No photos"; `limited` → a note and "Select More"; `saveFailed` once loaded → a banner
+  that the latest choices aren't saved and storage may be full.
 
 ## Clean start for UI tests
 
