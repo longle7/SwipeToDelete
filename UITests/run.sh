@@ -7,21 +7,25 @@ OUT="${RUNNER_TEMP:-/tmp}/ui"
 BUNDLE_ID=com.longledev.swipetodelete
 rm -rf "$OUT" && mkdir -p "$OUT"
 
-# The simulator starts up while Xcode builds.
+# Build first, then start the simulator: a new one keeps every core busy for minutes, and doing both at once took 13
+# minutes instead of 9. The iOS version makes no difference (26.2, 26.4 and 26.5 were timed).
+xcodebuild build-for-testing -quiet -project SwipeToDelete.xcodeproj -scheme SwipeToDelete \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath "$OUT/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+
 device=$(xcrun simctl create smoke "iPhone 17")
 trap 'xcrun simctl delete "$device"' EXIT
 xcrun simctl boot "$device"
-
-common=(-project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" -derivedDataPath "$OUT/build")
-xcodebuild build-for-testing -quiet "${common[@]}" CODE_SIGNING_ALLOWED=NO
-
 xcrun simctl bootstatus "$device"
 xcrun simctl addmedia "$device" UITests/Fixtures/*
 xcrun simctl install "$device" "$OUT/build/Build/Products/Debug-iphonesimulator/SwipeToDelete.app"
 xcrun simctl privacy "$device" grant photos "$BUNDLE_ID"
+# The first launch on a new simulator is slow enough to time out inside a test, so get it over with here.
+xcrun simctl launch "$device" "$BUNDLE_ID"
+xcrun simctl terminate "$device" "$BUNDLE_ID" || true
 
 status=0
-xcodebuild test-without-building "${common[@]}" -parallel-testing-enabled NO -resultBundlePath "$OUT/result.xcresult" || status=$?
+xcodebuild test-without-building -project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" \
+  -derivedDataPath "$OUT/build" -parallel-testing-enabled NO -resultBundlePath "$OUT/result.xcresult" || status=$?
 
 # Attachments come out with random file names; the manifest has the real ones.
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/screenshots" || true
