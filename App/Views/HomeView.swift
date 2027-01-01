@@ -3,7 +3,7 @@ import SwiftUI
 
 struct HomeView: View {
     private enum Route: Hashable {
-        case deck(title: String)
+        case deck(Pile, title: String)
         case bin
     }
 
@@ -19,8 +19,8 @@ struct HomeView: View {
                 .saveFailedBanner()
                 .navigationDestination(for: Route.self) { route in
                     switch route {
-                    case .deck(let title):
-                        DeckView(title: title) { path = [route, .bin] }
+                    case .deck(let pile, let title):
+                        DeckView(pile: pile, title: title) { path = [route, .bin] }
                     case .bin:
                         BinView()
                     }
@@ -39,9 +39,9 @@ struct HomeView: View {
         .alert("Your saved progress couldn't be read", isPresented: Bindable(library).progressWasUnreadable) {
             Button("OK") {}
         } message: {
-            Text("Nothing was deleted and nothing is marked for deletion. Photos you've reviewed will come up again.")
+            Text("Nothing was deleted and nothing is marked for deletion. Everything you've reviewed will come up again.")
         }
-        .alert("Your photos weren't deleted", isPresented: showsDeleteProblem, presenting: library.deleteProblem) { _ in
+        .alert("Nothing was deleted", isPresented: showsDeleteProblem, presenting: library.deleteProblem) { _ in
             Button("OK") {}
         } message: { problem in
             switch problem {
@@ -99,52 +99,63 @@ struct HomeView: View {
                     Text("Loading your photos")
                         .accessibilityIdentifier("home-loading")
                 }
-            } else if library.session.months.isEmpty {
+            } else if library.session.months.isEmpty && library.session.items(in: .videos).isEmpty {
                 noPhotos
             } else {
-                months
+                piles
             }
         }
     }
 
     private var noPhotos: some View {
         ContentUnavailableView {
-            Label("No photos", systemImage: "photo.stack")
+            Label("No photos or videos", systemImage: "photo.stack")
         } description: {
             Text(library.access == .limited
-                ? "This app can only see photos you've selected, and there are none."
-                : "There are no photos on this iPhone to go through.")
+                ? "This app can only see photos and videos you've selected, and there are none."
+                : "There are no photos or videos on this iPhone to go through.")
                 .accessibilityIdentifier("home-no-photos")
         } actions: {
             if library.access == .limited { selectMoreButton }
         }
     }
 
-    private var months: some View {
+    private var piles: some View {
         List {
             if library.access == .limited {
                 Section {
-                    Text("Only the photos you've selected are shown.")
+                    Text("Only the photos and videos you've selected are shown.")
                         .accessibilityIdentifier("home-limited")
                     selectMoreButton
                 }
             }
 
             Section {
-                BinRow(count: library.session.bin.count) { path = [.bin] }
+                BinRow(bin: library.session.bin) { path = [.bin] }
                 if library.deletePhase == .unanswered {
                     UnansweredMessage()
                 }
             }
 
-            Section("Months") {
-                ForEach(library.session.months) { month in
-                    MonthRow(month: month) {
-                        library.openDeck(month.id)
-                        path = [.deck(title: month.title)]
+            Section {
+                row("Screenshots", .screenshots, identifier: "pile-screenshots")
+                row("Videos", .videos, identifier: "pile-videos")
+            }
+
+            if !library.session.months.isEmpty {
+                Section("Months") {
+                    ForEach(library.session.months) { month in
+                        row(month.title, .month(month.id), identifier: "month-\(month.id)")
                     }
                 }
             }
+        }
+    }
+
+    private func row(_ title: String, _ pile: Pile, identifier: String) -> some View {
+        PileRow(title: title, pile: pile, identifier: identifier) {
+            library.openDeck(pile)
+            path = [.deck(pile, title: title)]
         }
     }
 
@@ -155,7 +166,7 @@ struct HomeView: View {
 }
 
 private struct BinRow: View {
-    let count: Int
+    let bin: [Item]
     let open: () -> Void
 
     var body: some View {
@@ -164,44 +175,52 @@ private struct BinRow: View {
                 Label("Review Bin", systemImage: "trash")
                     .foregroundStyle(Color.primary)
                 Spacer()
-                Text(count, format: .number)
+                Text(bin.count, format: .number)
                     .foregroundStyle(Color.secondary)
                 Chevron()
             }
         }
         .accessibilityLabel("Review Bin")
-        .accessibilityValue(photoCount(count))
+        .accessibilityValue(itemCount(bin))
         .accessibilityIdentifier("home-bin")
     }
 }
 
-/// A view of its own so that only the rows on screen count their reviewed photos.
-private struct MonthRow: View {
-    let month: Month
+/// A view of its own so that only the rows on screen count what's reviewed.
+private struct PileRow: View {
+    let title: String
+    let pile: Pile
+    let identifier: String
     let open: () -> Void
 
     @Environment(PhotoLibrary.self) private var library
 
     var body: some View {
-        let reviewed = library.session.reviewedCount(in: month.items)
-        let progress = "\(reviewed.formatted()) of \(month.items.count.formatted()) reviewed"
+        let items = library.session.items(in: pile)
+        let reviewed = library.session.reviewedCount(in: items)
+        let progress = items.isEmpty
+            ? itemCount(items)
+            : "\(reviewed.formatted()) of \(items.count.formatted()) reviewed"
         Button(action: open) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(month.title)
+                    Text(title)
                         .font(.headline)
                         .foregroundStyle(Color.primary)
                     Text(progress)
                         .font(.subheadline)
                         .foregroundStyle(Color.secondary)
-                    ProgressView(value: Double(reviewed), total: Double(month.items.count))
+                    if !items.isEmpty {
+                        ProgressView(value: Double(reviewed), total: Double(items.count))
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Chevron()
             }
         }
-        .accessibilityLabel(month.title)
+        .accessibilityLabel(title)
         .accessibilityValue(progress)
-        .accessibilityIdentifier("month-\(month.id)")
+        .accessibilityIdentifier(identifier)
     }
 }
 

@@ -1,7 +1,7 @@
 import Core
 import SwiftUI
 
-/// The month opened with `PhotoLibrary.openDeck`, one card at a time.
+/// The pile opened with `PhotoLibrary.openDeck`, one card at a time.
 struct DeckView: View {
     private struct Card: Identifiable {
         let item: Item
@@ -10,6 +10,7 @@ struct DeckView: View {
         var id: Item.ID { item.id }
     }
 
+    let pile: Pile
     let title: String
     let openBin: () -> Void
 
@@ -52,12 +53,12 @@ struct DeckView: View {
                     if let top { decide(.delete, top) }
                 }
                 .disabled(top == nil)
-                .accessibilityHint("Marks the photo. Nothing is deleted until you confirm in the review bin.")
+                .accessibilityHint("Marks it for deletion. Nothing is deleted until you confirm in the review bin.")
                 .accessibilityIdentifier("deck-delete")
 
                 DeckButton(title: "Undo", symbol: "arrow.uturn.backward", tint: .accentColor) { undo() }
                     .disabled(!library.session.canUndo)
-                    .accessibilityHint("Brings back the last photo.")
+                    .accessibilityHint("Brings back the last one.")
                     .accessibilityIdentifier("deck-undo")
 
                 DeckButton(title: "Keep", symbol: "checkmark", tint: .green) {
@@ -82,16 +83,35 @@ struct DeckView: View {
         }
     }
 
-    private var finished: some View {
-        ContentUnavailableView {
-            Label("All done", systemImage: "checkmark.circle")
-        } description: {
-            Text("There's nothing left to review here.")
-                .accessibilityIdentifier("deck-finished")
-        } actions: {
-            Button("Open Review Bin", action: openBin)
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("deck-open-bin")
+    @ViewBuilder private var finished: some View {
+        if library.session.items(in: pile).isEmpty {
+            ContentUnavailableView {
+                Label {
+                    Text(nothing)
+                        .accessibilityIdentifier("deck-empty")
+                } icon: {
+                    Image(systemName: "photo.stack")
+                }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("All done", systemImage: "checkmark.circle")
+            } description: {
+                Text("There's nothing left to review here.")
+                    .accessibilityIdentifier("deck-finished")
+            } actions: {
+                Button("Open Review Bin", action: openBin)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("deck-open-bin")
+            }
+        }
+    }
+
+    private var nothing: String {
+        switch pile {
+        case .month: "No photos"
+        case .screenshots: "No screenshots"
+        case .videos: "No videos"
         }
     }
 
@@ -163,10 +183,13 @@ private struct PhotoCard: View {
 
     var body: some View {
         PhotoImage(item: item, fill: false, identifier: "deck-card")
+            .overlay {
+                if item.kind == .video { VideoOverlay(item: item, isTop: isTop, isLeaving: exit != nil) }
+            }
             .overlay(alignment: .topTrailing) { stamp("Delete", symbol: "trash", color: .red, opacity: -lean) }
             .overlay(alignment: .topLeading) { stamp("Keep", symbol: "checkmark", color: .green, opacity: lean) }
             .clipShape(.rect(cornerRadius: 20))
-            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.separator) }
+            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.separator).allowsHitTesting(false) }
             .frame(width: size.width, height: size.height)
             .scaleEffect(scale, anchor: .bottom)
             .rotationEffect(tilt, anchor: .bottom)

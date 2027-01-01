@@ -14,7 +14,7 @@ struct BinView: View {
                 ContentUnavailableView {
                     Label("The review bin is empty", systemImage: "trash")
                 } description: {
-                    Text("Photos you mark for deletion wait here until you delete them.")
+                    Text("Photos and videos you mark for deletion wait here until you delete them.")
                         .accessibilityIdentifier("bin-empty")
                 }
             } else {
@@ -25,7 +25,7 @@ struct BinView: View {
                     .padding()
                     .animation(reduceMotion ? nil : .default, value: bin)
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) { deleteBar(bin.count) }
+                .safeAreaInset(edge: .bottom, spacing: 0) { deleteBar(itemCount(bin)) }
             }
         }
         .saveFailedBanner()
@@ -33,7 +33,7 @@ struct BinView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func deleteBar(_ count: Int) -> some View {
+    private func deleteBar(_ count: String) -> some View {
         VStack(spacing: 12) {
             if library.deletePhase == .waiting {
                 HStack(spacing: 8) {
@@ -48,7 +48,7 @@ struct BinView: View {
                     UnansweredMessage()
                 } else {
                     Text("""
-                        Deleted photos stay in Recently Deleted for about 30 days, and their space is freed only after that. \
+                        Deleted items stay in Recently Deleted for about 30 days, and their space is freed only after that. \
                         With iCloud Photos, they're deleted on all your devices.
                         """)
                         .accessibilityIdentifier("bin-explanation")
@@ -60,7 +60,7 @@ struct BinView: View {
             Button(role: .destructive) {
                 library.deleteMarked()
             } label: {
-                Text("Delete \(photoCount(count))")
+                Text("Delete \(count)")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -84,6 +84,16 @@ private struct BinCell: View {
         VStack(spacing: 4) {
             PhotoImage(item: item, fill: true, identifier: "bin-cell")
                 .aspectRatio(1, contentMode: .fit)
+                .overlay(alignment: .bottomLeading) {
+                    if item.kind == .video {
+                        Image(systemName: "video.fill")
+                            .font(.caption)
+                            .padding(6)
+                            .background(.thickMaterial, in: .capsule)
+                            .padding(6)
+                            .accessibilityHidden(true)    // the picture's label says it's a video
+                    }
+                }
                 .clipShape(.rect(cornerRadius: 8))
 
             Button {

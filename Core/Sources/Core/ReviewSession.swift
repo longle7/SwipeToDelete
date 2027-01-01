@@ -2,7 +2,7 @@
 public struct ReviewSession: Sendable {
     /// What is saved. No entry means not reviewed.
     public private(set) var decisions: [String: Decision]
-    /// Marked and in the library, newest first
+    /// Marked and in the library, every kind, newest first
     public private(set) var bin: [Item] = []
     /// Cards left in the open deck, the one to decide first
     public private(set) var deck: [Item] = []
@@ -10,7 +10,7 @@ public struct ReviewSession: Sendable {
     public private(set) var deleting: Set<String> = []
 
     private var snapshot = LibrarySnapshot()
-    private var openMonth: Month.ID?
+    private var openPile: Pile?
     /// Decided since the deck was opened, latest last. None of them had a decision before.
     private var history: [Item] = []
 
@@ -20,7 +20,9 @@ public struct ReviewSession: Sendable {
 
     public var months: [Month] { snapshot.months }
 
-    /// False while the latest decision belongs to a running delete: PhotoKit may still delete that photo.
+    public func items(in pile: Pile) -> [Item] { snapshot.items(in: pile) }
+
+    /// False while the latest decision belongs to a running delete: PhotoKit may still delete that item.
     public var canUndo: Bool { history.last.map { !deleting.contains($0.id) } ?? false }
 
     public func reviewedCount(in items: [Item]) -> Int {
@@ -28,8 +30,8 @@ public struct ReviewSession: Sendable {
     }
 
     /// Fills the deck and clears the undo history.
-    public mutating func openDeck(_ id: Month.ID) {
-        openMonth = id
+    public mutating func openDeck(_ pile: Pile) {
+        openPile = pile
         history = []
         deck = []
         addNewCards()
@@ -53,7 +55,7 @@ public struct ReviewSession: Sendable {
         deck.insert(card, at: 0)
     }
 
-    /// Marked → kept. Ignored for a photo in the running batch: PhotoKit may still delete it.
+    /// Marked → kept. Ignored for an item in the running batch: PhotoKit may still delete it.
     public mutating func rescue(_ item: Item) {
         guard decisions[item.id] == .delete, !deleting.contains(item.id) else { return }
         decisions[item.id] = .keep
@@ -76,14 +78,14 @@ public struct ReviewSession: Sendable {
     public mutating func update(_ snapshot: LibrarySnapshot, hasFullAccess: Bool, deleted: Set<String> = []) {
         self.snapshot = snapshot
 
-        // The only place a decision is forgotten. Without full access a missing photo may only be deselected, and an empty
+        // The only place a decision is forgotten. Without full access a missing item may only be deselected, and an empty
         // library may be PhotoKit failing to answer, so then only PhotoKit's own word counts. Keeps are never forgotten.
         let missingMeansGone = hasFullAccess && !snapshot.isEmpty
         decisions = decisions.filter { id, decision in
             decision == .keep || snapshot[id] != nil || !(missingMeansGone || deleted.contains(id))
         }
 
-        bin = snapshot.months.flatMap { $0.items.filter { decisions[$0.id] == .delete } }
+        bin = snapshot.all.filter { decisions[$0.id] == .delete }
         history = history.compactMap { snapshot[$0.id] }
         deck = deck.compactMap { snapshot[$0.id] }
         addNewCards()
@@ -91,8 +93,8 @@ public struct ReviewSession: Sendable {
 
     /// New cards go to the end, so the card under someone's finger never changes.
     private mutating func addNewCards() {
-        guard let month = months.first(where: { $0.id == openMonth }) else { return }
+        guard let openPile else { return }
         let shown = Set(deck.map(\.id))
-        deck += month.items.filter { decisions[$0.id] == nil && !shown.contains($0.id) }
+        deck += items(in: openPile).filter { decisions[$0.id] == nil && !shown.contains($0.id) }
     }
 }

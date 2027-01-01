@@ -1,8 +1,9 @@
 import XCTest
 
-/// Runs on a new simulator that UITests/run.sh has filled with sample photos: March 11-13 and July 14-16, 2024, next to
-/// the simulator's own photos in other months. Deleting is permanent there, so only `testDeletingFromTheBin` deletes, and
-/// only in July. That way the tests can run in any order.
+/// Runs on a new simulator that UITests/run.sh has filled with samples from 2024, next to the simulator's own photos in
+/// other months: photos of February 10, March 11-13 and July 14-16, screenshots of May 21-22, videos of March 15-16.
+/// Deleting is permanent there, so `testDeletingFromTheBin` deletes only in July, `testVideos` only the videos and the
+/// photo of February, and no other test deletes. That way the tests can run in any order.
 @MainActor
 final class SmokeTests: XCTestCase {
     private let app = XCUIApplication()
@@ -27,7 +28,7 @@ final class SmokeTests: XCTestCase {
         launch("--fresh-progress")
         expect("month-2024-03", value: "0 of 3 reviewed")
         expect("month-2024-07", value: "0 of ? reviewed")    // 2 or 3: the other test deletes one
-        expect("home-bin", value: "0 photos")
+        expect("home-bin", value: "0 items")
         screenshot("01-home")
 
         expect("month-2024-03").tap()
@@ -102,7 +103,7 @@ final class SmokeTests: XCTestCase {
         launch("--fresh-progress")
         expect("month-2024-03", value: "0 of 3 reviewed")
         expect("month-2024-07", value: "0 of 3 reviewed")
-        expect("home-bin", value: "0 photos").tap()
+        expect("home-bin", value: "0 items").tap()
         expect("bin-empty")
         XCTAssertFalse(element("bin-delete").exists, "An empty bin has nothing to delete")
         screenshot("11-bin-empty")
@@ -125,13 +126,7 @@ final class SmokeTests: XCTestCase {
 
         expect("bin-rescue", label: "Keep photo from July 16, 2024*").tap()
         let delete = expect("bin-delete", label: "Delete 1 photo")
-        delete.tap()
-        answerDeleteDialog(allow: false, screenshot: "13-delete-dialog")
-        XCTAssertTrue(delete.wait(for: \.isEnabled, toEqual: true, timeout: 60), "The app still waits for Photos")
-        let alert = app.alerts.firstMatch
-        if alert.waitForExistence(timeout: 5) {
-            XCTFail("Don't Allow was shown as an error: \(alert.staticTexts.allElementsBoundByIndex.map { $0.label })")
-        }
+        tapDeleteThenDontAllow(screenshot: "13-delete-dialog")
         expectPhoto("bin-cell", "July 15")
         screenshot("14-bin-after-dont-allow")
 
@@ -142,8 +137,140 @@ final class SmokeTests: XCTestCase {
         // With the bin empty, one photo gone and one still reviewed, it was the marked one that went, not the rescued one.
         expect("month-2024-07", value: "1 of 2 reviewed")
         expect("month-2024-03", value: "0 of 3 reviewed")
-        expect("home-bin", value: "0 photos")
+        expect("home-bin", value: "0 items")
         screenshot("16-home-after-delete")
+    }
+
+    /// Everything here depends on the simulator treating the two PNGs as screenshots, so no other test does.
+    func testScreenshots() {
+        func expectBothPiles(_ value: String, line: UInt = #line) {
+            expect("month-2024-05", value: value, line: line)
+            expect("pile-screenshots", value: value, line: line)
+        }
+        launch("--fresh-progress")
+        expect("pile-screenshots", value: "0 of 2 reviewed", hint: """
+            If it's 0 items, the simulator doesn't treat the sample PNGs as screenshots. Then the list that run.sh printed before \
+            the tests doesn't show ZKINDSUBTYPE 10 for them, and "UI tests" in docs/ARCHITECTURE.md says what to do.
+            """)
+        expect("month-2024-05", value: "0 of 2 reviewed")
+
+        expect("month-2024-05").tap()
+        expectDeck(left: 2, card: "May 22", kind: "screenshot")
+        screenshot("21-deck-screenshot")
+        expect("deck-delete").tap()
+        expectDeck(left: 1, card: "May 21", kind: "screenshot")
+        expect("deck-back").tap()
+        expectBothPiles("1 of 2 reviewed")
+        expect("home-bin", value: "1 photo")    // once, although it's in two piles
+        screenshot("22-home-screenshot-decided")
+
+        // Only the other one is offered in Screenshots. Decided and undone there, it's undone in May too.
+        expect("pile-screenshots").tap()
+        expectDeck(left: 1, card: "May 21", kind: "screenshot")
+        expect("deck-keep").tap()
+        expect("deck-finished")
+        expect("deck-undo").tap()
+        expectDeck(left: 1, card: "May 21", kind: "screenshot")
+        expect("deck-back").tap()
+        expectBothPiles("1 of 2 reviewed")
+        expect("pile-screenshots").tap()
+        expect("deck-keep").tap()
+        expect("deck-finished")
+        expect("deck-back").tap()
+        expectBothPiles("2 of 2 reviewed")
+
+        // Rescued means kept, so it stays reviewed in both.
+        expect("home-bin", value: "1 photo").tap()
+        expectPhoto("bin-cell", "May 22", kind: "screenshot")
+        expect("bin-delete", label: "Delete 1 photo")
+        expect("bin-rescue", label: "Keep screenshot from May 22, 2024*").tap()
+        expect("bin-empty")
+        leaveBin()
+        expectBothPiles("2 of 2 reviewed")
+        expect("home-bin", value: "0 items")
+    }
+
+    func testVideos() {
+        launch("--fresh-progress")
+        expect("pile-videos", value: "0 of 2 reviewed")
+        expect("month-2024-03", value: "0 of 3 reviewed")    // the videos are from March too, but months don't count them
+
+        // A photo to share the bin with the videos
+        expect("month-2024-02").tap()
+        expectDeck(left: 1, card: "February 10")
+        expect("deck-delete").tap()
+        expect("deck-finished")
+        expect("deck-back").tap()
+
+        expect("pile-videos").tap()
+        var plays = false
+        goingOnAfterFailures {
+            // The date shows that March really has videos. The sizes are those of the files in UITests/Fixtures.
+            expectDeck(left: 2, card: "March 16", kind: "video", hint: "Maybe the simulator didn't keep the video's date.")
+            expect("deck-size", label: "*78 ?B")
+            plays = topVideoPlays(screenshot: "31-deck-video", otherwise: "This Mac may not be able to play video.")
+            if plays {
+                expect("deck-sound", label: "Turn sound on", hint: "A video has to start muted.").tap()
+                expect("deck-sound", label: "Turn sound off", hint: "The button didn't turn the sound on.")
+                _ = topVideoPlays(
+                    screenshot: "32-deck-video-sound-on",
+                    otherwise: "It did play while it was muted, so this Mac may have no sound output."
+                )
+            }
+        }
+
+        // The sound was on, but the next video is muted, and so is the same one when Undo brings it back.
+        swipeCard(from: 0.8, to: 0.2)
+        expectDeck(left: 1, card: "March 15", kind: "video")
+        goingOnAfterFailures {
+            expect("deck-size", label: "*72 ?B")
+            if plays { expect("deck-sound", label: "Turn sound on", hint: "The next video has to start muted.") }
+        }
+        screenshot("33-deck-next-video")
+        expect("deck-undo").tap()
+        expectDeck(left: 2, card: "March 16", kind: "video")
+        if plays { expect("deck-sound", label: "Turn sound on", hint: "After Undo a video has to start muted.") }
+        expect("deck-delete").tap()
+        expectDeck(left: 1, card: "March 15", kind: "video")
+        expect("deck-delete").tap()
+        expect("deck-finished")
+        XCTAssertTrue(element("deck-sound").waitForNonExistence(timeout: 10), "There's no video left to play")
+
+        expect("deck-open-bin").tap()
+        expectPhoto("bin-cell", "March 16", kind: "video")
+        expectPhoto("bin-cell", "March 15", kind: "video")
+        expectPhoto("bin-cell", "February 10")
+        expect("bin-delete", label: "Delete 1 photo and 2 videos")
+        screenshot("34-bin-photo-and-videos")
+        expect("bin-rescue", label: "Keep video from March 15, 2024*").tap()
+        expect("bin-delete", label: "Delete 1 photo and 1 video")
+        tapDeleteThenDontAllow(screenshot: "35-delete-dialog-photo-and-video")
+        expectPhoto("bin-cell", "March 16", kind: "video")
+        expectPhoto("bin-cell", "February 10")
+        expect("bin-delete", label: "Delete 1 photo and 1 video")
+        leaveBin()
+
+        // Undo takes back the rescued one's decision, so it can be marked again.
+        expect("deck-undo").tap()
+        expectDeck(left: 1, card: "March 15", kind: "video")
+        expect("deck-delete").tap()
+        expect("deck-finished")
+        expect("deck-back").tap()
+        expect("pile-videos", value: "2 of 2 reviewed")
+        expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("home-bin", value: "1 photo and 2 videos").tap()
+        expect("bin-delete", label: "Delete 1 photo and 2 videos").tap()
+        answerDeleteDialog(allow: true, screenshot: "36-delete-dialog-all")
+        // One answer emptied the bin, so Apple asked once for the photo and the videos together.
+        expect("bin-empty", timeout: 60)
+        leaveBin()
+        expect("home-bin", value: "0 items")
+        expect("month-2024-03", value: "0 of 3 reviewed")
+        XCTAssertFalse(element("month-2024-02").exists, "The photo of February is still there")
+        expect("pile-videos").tap()
+        expect("deck-empty", label: "No videos")
+        XCTAssertFalse(element("deck-finished").exists, "An empty pile isn't \"All done\"")
+        screenshot("37-deck-no-videos")
     }
 
     // MARK: Steps
@@ -197,6 +324,50 @@ final class SmokeTests: XCTestCase {
         timer?.invalidate()
     }
 
+    /// For what may fail on a CI Mac only. The test still fails, but not before it has checked the rest.
+    private func goingOnAfterFailures(_ checks: () -> Void) {
+        continueAfterFailure = true
+        checks()
+        continueAfterFailure = false
+    }
+
+    /// Whether the top video plays without a tap: it has its sound button, and its picture changes again and again. Where it
+    /// gets stuck tells the app's mistakes from what this Mac can't do.
+    private func topVideoPlays(screenshot name: String, otherwise hint: String, line: UInt = #line) -> Bool {
+        defer { screenshot(name) }
+        guard element("deck-sound").waitForExistence(timeout: 60) else {
+            let problem = if element("deck-video-error").exists {
+                "The card says that the video couldn't be loaded, so Photos gave the app nothing it can play. \(hint)"
+            } else if element("deck-play").exists {
+                "The card has a play button, so this simulator has Auto-Play Video Previews off or Reduce Motion on."
+            } else {
+                "The video didn't start: after a minute its card has no sound button and no error."
+            }
+            XCTFail(problem, line: line)
+            return false
+        }
+        // The samples look different in every frame. Six pictures, because loading alone changes the card a few times.
+        var pictures: Set<Data> = []
+        let end = Date(timeIntervalSinceNow: 60)
+        while pictures.count < 6, Date() < end { pictures.insert(element("deck-card").screenshot().pngRepresentation) }
+        guard pictures.count == 6 else {
+            XCTFail("The app says that the video plays, but its picture stands still. \(hint)", line: line)
+            return false
+        }
+        return true
+    }
+
+    private func tapDeleteThenDontAllow(screenshot name: String) {
+        let delete = expect("bin-delete")
+        delete.tap()
+        answerDeleteDialog(allow: false, screenshot: name)
+        XCTAssertTrue(delete.wait(for: \.isEnabled, toEqual: true, timeout: 60), "The app still waits for Photos")
+        let alert = app.alerts.firstMatch
+        if alert.waitForExistence(timeout: 5) {
+            XCTFail("Don't Allow was shown as an error: \(alert.staticTexts.allElementsBoundByIndex.map { $0.label })")
+        }
+    }
+
     private func leaveBin() {
         app.navigationBars["Review Bin"].buttons.firstMatch.tap()
     }
@@ -206,7 +377,7 @@ final class SmokeTests: XCTestCase {
     private func answerDeleteDialog(allow: Bool, screenshot name: String) {
         let yes = NSPredicate(
             format: "label MATCHES[c] %@ AND NOT identifier BEGINSWITH 'bin-'",
-            "allow|delete( (\\d+|this|these))?( (photo|item)s?)?"
+            "allow|delete( (\\d+|this|these))?( (photo|video|item)s?)?"
         )
         let no = NSPredicate(format: "label MATCHES[c] %@", "don.t (allow|delete)|cancel")
         var host: XCUIApplication?
@@ -242,7 +413,7 @@ final class SmokeTests: XCTestCase {
     /// Waits for that element. The limits are long because a CI simulator can be very slow; they cost time only on failure.
     @discardableResult
     private func expect(
-        _ id: String, label: String? = nil, value: String? = nil, timeout: TimeInterval = 30,
+        _ id: String, label: String? = nil, value: String? = nil, hint: String = "", timeout: TimeInterval = 30,
         file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         let match = element(id, label: label, value: value)
@@ -250,20 +421,27 @@ final class SmokeTests: XCTestCase {
             let wanted = [label, value].compactMap { $0 }.joined(separator: ", ")
             let seen = app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
                 .map { "\($0.label), \($0.value ?? "")" }
-            XCTFail("Expected \(id) \(wanted), found \(seen)", file: file, line: line)
+            XCTFail("Expected \(id) \(wanted), found \(seen). \(hint)", file: file, line: line)
         }
         return match
     }
 
-    private func expectDeck(left: Int, card day: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func expectDeck(
+        left: Int, card day: String, kind: String = "photo", hint: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
         expect("deck-left", label: "\(left) left", file: file, line: line)
-        expectPhoto("deck-card", day, file: file, line: line)
+        expectPhoto("deck-card", day, kind: kind, hint: hint, file: file, line: line)
     }
 
-    /// Waits for a "deck-card" or "bin-cell" and for its picture, so that no screenshot shows a spinner.
-    private func expectPhoto(_ id: String, _ day: String, file: StaticString = #filePath, line: UInt = #line) {
-        let label = "photo from \(day), 2024*"
-        let photo = expect(id, label: label, file: file, line: line)
+    /// Waits for a "deck-card" or "bin-cell" and for its picture, so that no screenshot shows a spinner. `kind` is "photo",
+    /// "screenshot" or "video"; a video's picture is its still.
+    private func expectPhoto(
+        _ id: String, _ day: String, kind: String = "photo", hint: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let label = "\(kind) from \(day), 2024*"
+        let photo = expect(id, label: label, hint: hint, file: file, line: line)
         XCTAssertTrue(
             element(id, label: label, value: "Loading").waitForNonExistence(timeout: 60),
             "\(id): the picture of \(day) is still loading after a minute", file: file, line: line

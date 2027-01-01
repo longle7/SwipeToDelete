@@ -8,16 +8,42 @@ extension Month {
 extension Item {
     /// For VoiceOver, which can't describe the picture itself.
     var spokenName: String {
-        created.map { "photo from \($0.formatted(date: .long, time: .shortened))" } ?? "photo without a date"
+        let name = switch kind {
+        case .photo: "photo"
+        case .screenshot: "screenshot"
+        case .video: "video"
+        }
+        return created.map { "\(name) from \($0.formatted(date: .long, time: .shortened))" } ?? "\(name) without a date"
     }
 }
 
-func photoCount(_ count: Int) -> String {
-    count == 1 ? "1 photo" : "\(count.formatted()) photos"
+/// "1 photo", "3 videos", "2 photos and 1 video", "0 items". A screenshot counts as a photo.
+func itemCount(_ items: [Item]) -> String {
+    let videos = items.count { $0.kind == .video }
+    let parts = [(items.count - videos, "photo"), (videos, "video")]
+        .filter { $0.0 > 0 }
+        .map { count, name in "\(count.formatted()) \(name)\(count == 1 ? "" : "s")" }
+    return parts.isEmpty ? "0 items" : parts.joined(separator: " and ")
 }
 
-/// A photo that loads itself into whatever space it gets. `identifier` lands on the photo, which exists for UI tests and
-/// VoiceOver even while it's loading or can't be loaded.
+/// Words on a card, about what its picture can't show.
+struct CardMessage: View {
+    let text: String
+    let identifier: String
+
+    var body: some View {
+        Text(text)
+            .accessibilityIdentifier(identifier)
+            .font(.callout)
+            .minimumScaleFactor(0.5)
+            .multilineTextAlignment(.center)
+            .padding(12)
+            .background(.thickMaterial, in: .rect(cornerRadius: 12))
+    }
+}
+
+/// A photo, or the still of a video, that loads itself into whatever space it gets. `identifier` lands on the picture, which
+/// exists for UI tests and VoiceOver even while it's loading or can't be loaded.
 struct PhotoImage: View {
     let item: Item
     /// true: a square in the bin. false: the whole photo on a deck card, with words when it can't be loaded.
@@ -46,16 +72,14 @@ struct PhotoImage: View {
                     .allowsHitTesting(false)    // a filling image would take taps outside its clipped square
                     .accessibilityHidden(true)
 
-                if failed && !fill {
-                    Text(image == nil
-                        ? "This photo couldn't be loaded. It may be in iCloud: check your connection. You can still decide."
-                        : "The full photo couldn't be loaded. This is a low-quality preview.")
-                        .accessibilityIdentifier("deck-card-error")
-                        .font(.callout)
-                        .multilineTextAlignment(.center)
-                        .padding(12)
-                        .background(.thickMaterial, in: .rect(cornerRadius: 12))
-                        .padding()
+                if saysFailed && !fill {
+                    CardMessage(
+                        text: image == nil
+                            ? "This photo couldn't be loaded. It may be in iCloud: check your connection. You can still decide."
+                            : "The full photo couldn't be loaded. This is a low-quality preview.",
+                        identifier: "deck-card-error"
+                    )
+                    .padding()
                 }
             }
             // Waits for a real size, in case the first layout pass has none.
@@ -66,9 +90,12 @@ struct PhotoImage: View {
         .onDisappear { image = nil }    // a lazy grid may keep the cells it made
     }
 
+    /// Not for the still of a video on a card: the video may play all the same, and if not, `VideoOverlay` says so.
+    private var saysFailed: Bool { failed && (fill || item.kind != .video) }
+
     private var status: String {
-        if failed { return "Couldn't be loaded" }
-        return image == nil ? "Loading" : ""
+        if saysFailed { return "Couldn't be loaded" }
+        return image == nil && !failed ? "Loading" : ""
     }
 
     @ViewBuilder private var picture: some View {

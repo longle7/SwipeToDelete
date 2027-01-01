@@ -1,13 +1,18 @@
 import Foundation
 
 public struct Item: Identifiable, Hashable, Sendable {
+    /// A screen recording is a video.
+    public enum Kind: Sendable { case photo, screenshot, video }
+
     /// `PHAsset.localIdentifier`
     public let id: String
     public let created: Date?
+    public let kind: Kind
 
-    public init(id: String, created: Date?) {
+    public init(id: String, created: Date?, kind: Kind = .photo) {
         self.id = id
         self.created = created
+        self.kind = kind
     }
 
     /// Undated last. Ties go by id, so the order is the same in every snapshot.
@@ -26,21 +31,32 @@ public struct Month: Identifiable, Sendable {
     public let id: String
     /// First moment of the month; nil for "undated"
     public let start: Date?
-    /// Newest first
+    /// Newest first; photos and screenshots, never videos
     public let items: [Item]
 }
 
-/// One reading of the photo library, grouped by month.
+/// What a deck can be opened for. A screenshot is in its month too.
+public enum Pile: Hashable, Sendable { case month(Month.ID), screenshots, videos }
+
+/// One reading of the photo library, sorted into piles.
 public struct LibrarySnapshot: Sendable {
     /// Newest first, "undated" last
     public let months: [Month]
+    /// Every kind, newest first
+    let all: [Item]
+    private let screenshots: [Item]
+    private let videos: [Item]
     private let byID: [String: Item]
 
     /// Sorts and groups: call it off the main thread.
     public init(_ items: [Item] = [], calendar: Calendar = .current) {
+        all = items.sorted(by: Item.newestFirst)
+        screenshots = all.filter { $0.kind == .screenshot }
+        videos = all.filter { $0.kind == .video }
+
         var groups: [(start: Date, items: [Item])] = []
         var undated: [Item] = []
-        for item in items.sorted(by: Item.newestFirst) {
+        for item in all where item.kind != .video {
             // Newest first, so a photo belongs to the month being filled unless it's older than that month's start.
             if let created = item.created, let start = groups.last?.start, created >= start {
                 groups[groups.count - 1].items.append(item)
@@ -62,7 +78,17 @@ public struct LibrarySnapshot: Sendable {
         byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    public var isEmpty: Bool { byID.isEmpty }
+    /// No item of any kind
+    public var isEmpty: Bool { all.isEmpty }
 
     public subscript(id: String) -> Item? { byID[id] }
+
+    /// Newest first; [] for an unknown month
+    public func items(in pile: Pile) -> [Item] {
+        switch pile {
+        case .month(let id): months.first { $0.id == id }?.items ?? []
+        case .screenshots: screenshots
+        case .videos: videos
+        }
+    }
 }
