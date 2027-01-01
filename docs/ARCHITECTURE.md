@@ -32,7 +32,8 @@ How the app works, the Swift signatures its parts share, the saved file, and wha
 
 **Nothing that waits for Photos may run on Swift's pool.** The pool has about one thread per core, so a few lookups that
 Photos never answers would stop saving too, without a message. That covers `fetchAssets`, `assetResources(for:)`, and
-reading a file's size. Code on the pool may only `await` them. The queues are serial, so a hanging lookup holds one thread,
+reading a file's size. **Vision's requests may not either:** they wait for work of their own on the same pool. Three at once in
+the Core tests took all three threads of a CI Mac, and the run never ended. Code on the pool may only `await` them. The queues are serial, so a hanging lookup holds one thread,
 and a scan can't hold up the cards. A scan's queues are new each time, so a call that never returns holds up neither the rest
 of the scan nor the next one. A lookup whose task was cancelled while it waited in the queue is skipped.
 

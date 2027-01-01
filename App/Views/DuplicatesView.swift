@@ -318,11 +318,10 @@ private struct GroupCell: View {
             Text(seen.compactMap { $0 }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            if !isKeeper {
-                Image(systemName: "trash")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.red)
-            }
+            Image(systemName: "trash")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.red)
+                .opacity(isKeeper ? 0 : 1)    // still takes up room, or the cells would change height with the choice
         }
         .font(.caption)
         .accessibilityElement(children: .ignore)
