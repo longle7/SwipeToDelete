@@ -64,7 +64,8 @@ public struct Item: Identifiable, Hashable, Sendable {
     public let id: String            // PHAsset.localIdentifier
     public let created: Date?
     public let kind: Kind
-    public init(id: String, created: Date?, kind: Kind = .photo)
+    public let modified: Date?       // changes with every edit, and with a new favorite
+    public init(id: String, created: Date?, kind: Kind = .photo, modified: Date? = nil)
 }
 
 public struct Month: Identifiable, Sendable {
@@ -399,8 +400,8 @@ it can stop working or be caught at upload (https://developer.apple.com/forums/t
 
 ### What is scanned
 
-One fetch of its own at the start: images, default options, newest first. Photos that arrive later wait for the next scan, and
-what Photos says about them later (an edit, a new favorite) isn't noticed until then.
+One fetch of its own at the start: images, default options, newest first. Photos that arrive later wait for the next scan. One that
+changes later, by an edit or a new favorite, leaves its group until the next scan: see "Groups and decisions".
 
 | | Exact copies | Similar shots |
 |---|---|---|
@@ -481,14 +482,16 @@ picture, a black and white checkerboard it draws itself:
   `minControlDistance` apart, it returns nil.
 - `fingerprint(of:)` returns nil for a picture that isn't more than `minControlDistance` from the control. That costs one
   distance per photo. A photo that really looks like the control is left out, which does no harm.
-- After every chunk the scan makes a new `Fingerprinter`, which costs two requests, and drops the chunk's fingerprints if it
-  gets nil. If Vision breaks halfway through, its fingerprints may all be the same and still differ from the control's good
+- After every chunk the scan makes a new `Fingerprinter`, which costs two requests. If it gets nil, or no answer within a
+  minute, it stops comparing and drops every similar shot found so far. If Vision breaks halfway through, its fingerprints may all be the same and still differ from the control's good
   one. Then it can't tell the two patterns apart any more either.
 
 Write both as `guard distance > limit`, so that a distance that isn't a number fails too.
 
 Without a `Fingerprinter` the scan still finds exact copies, which don't depend on it. It offers no similar shots,
-`comparedLooks` is false, and the screen says so.
+`comparedLooks` is false, and the screen says so. Photos that weren't compared for this reason don't count as `unchecked`.
+
+**Limit:** if Vision broke and recovered within one chunk of 32 photos, neither check would notice. No such case is known.
 
 ### The scan
 
@@ -510,6 +513,7 @@ two chunks it reports progress and checks these:
 |---|---|
 | Cancel | `scan` is `.idle` at once. The task and its requests are cancelled and its results are dropped, even if Photos never answers. Before anything is written on the main actor, check for cancellation there |
 | Photos doesn't answer | 60 seconds after a chunk started, what's still missing counts as `unchecked` and its requests are cancelled. Without this, one photo could stop every scan at the same place |
+| Photos doesn't list the photos within 60 seconds | The scan ends like a cancelled one |
 | The app is in the background | It waits until the app is back. A chunk that ended in the background is done again, and so is making the `Fingerprinter`, because Vision may fail there. iOS stops the app after a few seconds anyway, and if it ends it, the scan starts over |
 | The iPhone locks by itself | It doesn't while a scan runs: `isIdleTimerDisabled` is true from start to end, and false again after finishing or cancelling |
 | The iPhone is hot (`thermalState` `.serious` or `.critical`) | Two seconds' pause after each chunk, so the bar still moves |
@@ -537,9 +541,14 @@ else is a guess until an iPhone has done it:
 ### Groups and decisions
 
 `ReviewSession` holds the groups of the last scan, until they're accepted or skipped, or a new scan starts. `groups` shows
-of each only the photos that are in the library and not marked for deletion, and leaves out a group with fewer than two.
+of each only the photos that are in the library, unchanged since the scan and not marked for deletion, and leaves out a group
+with fewer than two.
 This one rule covers a photo that was deleted elsewhere, hidden or deselected, one that was swiped left in the meantime, a
 running delete, and an accepted group in the next scan. A photo that was kept stays in its group.
+
+**Unchanged** means that the snapshot's `Item` equals the scan's, `modified` included. Someone may edit one of two identical
+photos before accepting the group. Then it isn't a copy any more, and the edit may be the one thing that has to stay. A new
+favorite also takes a photo out of its group, which only costs another scan.
 
 **The suggestion**, each rule breaking ties in the one before:
 1. a favorite
@@ -551,10 +560,10 @@ running delete, and an accepted group in the next scan. A photo that was kept st
 still be reverted over its flat copy.
 
 **`accept(group, keeping:)`** is ignored unless the group is still on offer, and the keeper is one of its photos, still in
-the library, and not in a running delete. Otherwise, in one step:
+the library, unchanged, and not in a running delete. Otherwise, in one step:
 - the keeper is kept, whatever it was before
-- every other photo of `group` that's in the library is marked, also one that was kept before. Pass the group as it's on the
-  screen, so nothing is marked that nobody saw
+- every other photo of `group` that's in the library and unchanged is marked, also one that was kept before. Pass the group
+  as it's on the screen, so nothing is marked that nobody saw
 - all of them leave the open deck and the undo history, so Undo can't take half of it back
 - the group is gone, and `PhotoLibrary` saves
 
@@ -674,5 +683,4 @@ fails, and samples of similar shots can be added.
   the pieces of a file are.
 - What PhotoKit gives for a 256-pixel preview without the network on iOS 18 to 27. The report about it is from 2016.
 - What Vision does while the app is in the background.
-- That the simulator keeps two identical files as two photos.
 - Speed on an iPhone. The times above are from a PC and leave out PhotoKit's own fetch.

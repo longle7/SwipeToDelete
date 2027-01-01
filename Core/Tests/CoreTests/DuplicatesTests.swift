@@ -37,6 +37,13 @@ private func ids(_ groups: [DuplicateGroup]) -> [[String]] { groups.map { $0.pho
     #expect(find([photo("a", 1.01), photo("b", 0)], looks: ["a": 0, "b": 0]).isEmpty)
 }
 
+/// The limit is tuned with this number, so it must be the worst pair, whenever that was compared.
+@Test(arguments: [[0, 1, 0.5], [0, 0.5, 1], [0.5, 0, 1]])
+func theDifferenceIsTheLargestOfAllPairs(looks: [Float]) {
+    let looks = ["a": looks[0] * near, "b": looks[1] * near, "c": looks[2] * near]
+    #expect(find([photo("a", 0.2), photo("b", 0.1), photo("c", 0)], looks: looks).map(\.difference) == [near])
+}
+
 /// Whichever photo of a group is kept, every other one looks like it and is from the same moment.
 @Test func thereAreNoChains() {
     let close = [photo("a", 0.2), photo("b", 0.1), photo("c", 0)]
@@ -278,6 +285,21 @@ private func session(_ decisions: [String: Decision] = [:]) -> ReviewSession {
     session.update(LibrarySnapshot([a, b, c, d].map(\.item)), hasFullAccess: false)
     session.rescue(a.item)
     #expect(ids(session.groups) == [["a", "b", "c"]])
+}
+
+/// An edited copy isn't a copy any more, and the edit may be the one thing that has to stay.
+@Test func aPhotoEditedAfterTheScanLeavesItsGroupAndIsNeverMarked() {
+    var session = session()
+    let onScreen = session.groups[0]
+    let edited = Item(id: "b", created: b.item.created, modified: Date())
+    session.update(LibrarySnapshot([a.item, edited, c.item, d.item]), hasFullAccess: true)
+    #expect(ids(session.groups) == [["a", "c"]])
+    let before = session.decisions
+    session.accept(onScreen, keeping: b)
+    #expect(session.decisions == before, "it can't be the keeper of a group it isn't in")
+    session.accept(onScreen, keeping: a)
+    #expect(session.decisions == ["a": .keep, "c": .delete])
+    #expect(session.deck == [edited, d.item])
 }
 
 @Test func skippingChangesNoDecision() {

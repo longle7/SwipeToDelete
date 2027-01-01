@@ -325,17 +325,22 @@ final class PhotoLibrary {
     /// has about one thread per core, so a few lookups that are never answered would stop saving too.
     nonisolated private static let lookups = DispatchQueue(label: "Lookups", qos: .userInitiated)
 
-    /// Waits for `work` without holding a thread of Swift's pool. Throws at once if the task is cancelled, even if `work`
-    /// never returns.
+    /// Waits for `work` without holding a thread of Swift's pool. Throws at once if the task is cancelled, and after a minute
+    /// with `givesUp`, even if `work` never returns.
     nonisolated private static func run<Answer: Sendable>(
-        on queue: DispatchQueue, _ work: @escaping @Sendable () -> Answer
+        on queue: DispatchQueue, givesUp: Bool = false, _ work: @escaping @Sendable () -> Answer
     ) async throws -> Answer {
         let (answers, continuation) = AsyncStream<Answer>.makeStream()
         queue.async {
             continuation.yield(work())
             continuation.finish()
         }
-        // A cancelled stream just ends.
+        let timer: Task<Void, Never>? = givesUp ? Task {
+            try? await Task.sleep(for: .seconds(60))
+            continuation.finish()
+        } : nil
+        defer { timer?.cancel() }
+        // A cancelled stream just ends, too.
         guard let answer = await answers.first(where: { _ in true }) else { throw CancellationError() }
         return answer
     }
@@ -407,10 +412,12 @@ extension PhotoLibrary {
         if !Task.isCancelled { scan = .running(progress) }
     }
 
-    /// Throws only if it's cancelled.
+    /// Throws if it's cancelled, or if Photos doesn't list the photos within a minute.
     nonisolated private func findDuplicates() async throws
         -> (groups: [DuplicateGroup], unchecked: Int, comparedLooks: Bool) {
-        let photos = try await inForeground { try await Self.run(on: Self.scanQueue()) { Self.photosToScan() } }
+        let photos = try await inForeground {
+            try await Self.run(on: Self.scanQueue(), givesUp: true) { Self.photosToScan() }
+        }
         var unchecked: Set<String> = []
         var bytes: [String: Int64] = [:]
 
@@ -438,10 +445,12 @@ extension PhotoLibrary {
 
         // Similar shots
         let copies = sameBeginning.sets { files[$0.id] }
-        var finder = DuplicateFinder<Fingerprint>(photos: photos, exactCopies: copies) { $0.distance(to: $1) }
-        let fingerprinter = try await inForeground { try await Self.run(on: Self.scanQueue()) { Fingerprinter() } }
-        if let fingerprinter {
-            try await inChunks(finder.toCompare, progress: 0.4...0.9) { asset, queue, requests, answer in
+        let onlyCopies = DuplicateFinder<Fingerprint>(photos: photos, exactCopies: copies) { $0.distance(to: $1) }
+        var finder = onlyCopies
+        var notCompared: Set<String> = []
+        var comparedLooks = false
+        if let fingerprinter = try await inForeground({ await Self.fingerprinter() }) {
+            comparedLooks = try await inChunks(finder.toCompare, progress: 0.4...0.9) { asset, queue, requests, answer in
                 let options = PHImageRequestOptions()
                 options.deliveryMode = .highQualityFormat    // a single answer
                 options.isNetworkAccessAllowed = false
@@ -458,11 +467,14 @@ extension PhotoLibrary {
             } stillWorks: {
                 // If Vision breaks halfway, its fingerprints may all be the same and still differ from the control picture's
                 // good one. Then it can't tell the two control pictures apart any more either.
-                try await Self.run(on: Self.scanQueue()) { Fingerprinter() } != nil
+                await Self.fingerprinter() != nil
             } use: { (photo, fingerprint: Fingerprint?) in
-                if let fingerprint { finder.add(fingerprint, of: photo) } else { unchecked.insert(photo.id) }
+                if let fingerprint { finder.add(fingerprint, of: photo) } else { notCompared.insert(photo.id) }
             }
         }
+        // If Vision broke halfway, what it said before is dropped too: the screen says that only exact copies were searched
+        // for.
+        if comparedLooks { unchecked.formUnion(notCompared) } else { finder = onlyCopies }
 
         // The sizes that are still missing, which help to choose the keeper
         var groups = finder.groups()
@@ -480,7 +492,7 @@ extension PhotoLibrary {
                 groups[group].photos[photo].bytes = bytes[groups[group].photos[photo].id]
             }
         }
-        return (groups, unchecked.count, fingerprinter != nil)
+        return (groups, unchecked.count, comparedLooks)
     }
 
     /// Everything that can have a duplicate, newest first. Bursts are left out until #5.
@@ -491,7 +503,9 @@ extension PhotoLibrary {
         PHAsset.fetchAssets(with: .image, options: options).enumerateObjects { asset, _, _ in
             guard asset.burstIdentifier == nil, let kind = Item.Kind(asset) else { return }
             photos.append(ScannedPhoto(
-                item: Item(id: asset.localIdentifier, created: asset.creationDate, kind: kind),
+                item: Item(
+                    id: asset.localIdentifier, created: asset.creationDate, kind: kind, modified: asset.modificationDate
+                ),
                 width: asset.pixelWidth, height: asset.pixelHeight, isFavorite: asset.isFavorite
             ))
         }
@@ -503,6 +517,11 @@ extension PhotoLibrary {
     /// A new one for every step, so that a call that never returns holds up neither the rest of the scan nor the next one.
     nonisolated private static func scanQueue() -> DispatchQueue {
         DispatchQueue(label: "Scan", qos: .utility, autoreleaseFrequency: .workItem)
+    }
+
+    /// nil if fingerprints mean nothing here, or if Vision doesn't answer within a minute
+    nonisolated private static func fingerprinter() async -> Fingerprinter? {
+        try? await run(on: scanQueue(), givesUp: true) { Fingerprinter() }
     }
 
     /// Changes whenever the app has been in the background; nil while it's there.
@@ -522,26 +541,30 @@ extension PhotoLibrary {
         }
     }
 
-    /// Calls `ask` for every photo, 32 at a time so that memory stays flat, and then `use` in the order of `photos`. An answer
-    /// is nil if Photos can't give it or takes more than a minute, or if `stillWorks` says no after its chunk.
+    /// Calls `ask` for every photo, 32 at a time so that memory stays flat, and then `use` in the order of `photos`. An
+    /// answer is nil if Photos can't give it or takes more than a minute. Stops and returns false if `stillWorks` says no after
+    /// a chunk.
+    @discardableResult
     nonisolated private func inChunks<Answer: Sendable>(
         _ photos: [ScannedPhoto], progress: ClosedRange<Double>,
         ask: @escaping @Sendable (PHAsset, DispatchQueue, Requests, @escaping @Sendable (Answer?) -> Void) -> Void,
-        stillWorks: () async throws -> Bool = { true },
+        stillWorks: () async -> Bool = { true },
         use: (ScannedPhoto, Answer?) -> Void
-    ) async throws {
+    ) async throws -> Bool {
         for start in stride(from: 0, to: photos.count, by: 32) {
             let chunk = photos[start..<min(start + 32, photos.count)]
-            let answers = try await inForeground {
+            let answers = try await inForeground { () -> [String: Answer]? in
                 let answers = await Self.answers(about: chunk.map(\.id), ask: ask)
-                return try await stillWorks() ? answers : [:]
+                return await stillWorks() ? answers : nil
             }
+            guard let answers else { return false }
             for photo in chunk { use(photo, answers[photo.id]) }
             let done = Double(chunk.endIndex) / Double(photos.count)
             await showProgress(progress.lowerBound + done * (progress.upperBound - progress.lowerBound))
             let heat = ProcessInfo.processInfo.thermalState
             if heat == .serious || heat == .critical { try await Task.sleep(for: .seconds(2)) }
         }
+        return true
     }
 
     /// Looks up the assets and calls `ask` for each. Returns at once if the task is cancelled, and after a minute with what's
@@ -736,7 +759,9 @@ private final class LibraryReader: NSObject, PHPhotoLibraryChangeObserver, @unch
         var items: [Item] = []
         assets?.enumerateObjects { asset, _, _ in
             guard let kind = Item.Kind(asset) else { return }
-            items.append(Item(id: asset.localIdentifier, created: asset.creationDate, kind: kind))
+            items.append(Item(
+                id: asset.localIdentifier, created: asset.creationDate, kind: kind, modified: asset.modificationDate
+            ))
         }
         let snapshot = LibrarySnapshot(items)
         let hasFullAccess = hasFullAccess

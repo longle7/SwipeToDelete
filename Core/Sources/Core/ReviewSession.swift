@@ -66,12 +66,13 @@ public struct ReviewSession: Sendable {
 
     // MARK: Duplicates
 
-    /// Still on offer. Shows only photos that are in the library and not marked, and only groups with two or more of them.
+    /// Still on offer. Shows only photos that are in the library, unchanged since the scan and not marked, and only groups
+    /// with two or more of them. One that was edited since may not be a copy any more.
     /// Worked out each time, so read it once per body.
     public var groups: [DuplicateGroup] {
         offered.compactMap { group in
             var group = group
-            group.photos.removeAll { snapshot[$0.id] == nil || decisions[$0.id] == .delete }
+            group.photos.removeAll { snapshot[$0.id] != $0.item || decisions[$0.id] == .delete }
             return group.photos.count > 1 ? group : nil
         }
     }
@@ -82,10 +83,10 @@ public struct ReviewSession: Sendable {
     }
 
     /// Keeps `keeper`, whatever it was before, and marks the other photos of `group`. Pass the group as it's on the screen:
-    /// only its photos are marked. Ignored unless the group is on offer and the keeper is one of its photos, still in the
-    /// library and not in a running delete, so at least one photo always stays.
+    /// only its photos are marked, and none that changed since the scan. Ignored unless the group is on offer and the keeper is
+    /// one of its photos, still in the library, unchanged and not in a running delete, so at least one photo always stays.
     public mutating func accept(_ group: DuplicateGroup, keeping keeper: ScannedPhoto) {
-        let ids = Set(group.photos.map(\.id).filter { snapshot[$0] != nil })
+        let ids = Set(group.photos.filter { snapshot[$0.id] == $0.item }.map(\.id))
         guard offered.contains(where: { $0.id == group.id }),
               ids.contains(keeper.id), !deleting.contains(keeper.id) else { return }
         for id in ids { decisions[id] = id == keeper.id ? .keep : .delete }
