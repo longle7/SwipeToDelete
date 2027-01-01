@@ -8,6 +8,8 @@ struct VideoOverlay: View {
     let isTop: Bool
     /// Flying off. The card then keeps its last picture, because going back to the still would show as a jump.
     let isLeaving: Bool
+    /// The still couldn't be loaded, so there's only a symbol under this.
+    let hasNoStill: Bool
 
     @Environment(PhotoLibrary.self) private var library
     @Environment(\.scenePhase) private var scenePhase
@@ -34,6 +36,11 @@ struct VideoOverlay: View {
                     CardMessage(
                         text: "This video couldn't be loaded. It may be in iCloud: check your connection. You can still decide.",
                         identifier: "deck-video-error"
+                    )
+                } else if hasNoStill && !startsByItself && playback.player == nil {
+                    CardMessage(
+                        text: "This video's picture couldn't be loaded. You can still play it or decide.",
+                        identifier: "deck-still-error"
                     )
                 }
                 HStack(spacing: 12) {
@@ -167,7 +174,8 @@ private final class VideoPlayback {
 
     func toggleSound() {
         isMuted.toggle()
-        player?.play()    // a phone call may have stopped it
+        // A phone call may have stopped it. Not when turning the sound off: that could stop music started in the meantime.
+        if !isMuted { player?.play() }
         Task {
             if !isMuted { await SoundSession.shared.turnOn() }
             player?.isMuted = isMuted

@@ -28,12 +28,13 @@ How the app works, the Swift signatures its parts share, the saved file, and wha
 | Saving | Swift's shared thread pool |
 | Reading the library | `LibraryReader`'s serial queue |
 | Looking up items for cards, cells and the delete batch | One serial `DispatchQueue`, `.userInitiated` |
-| The scan: listing photos, looking them up, making fingerprints | One serial `DispatchQueue` per scan, `.utility` |
+| The scan: listing photos, looking them up, making fingerprints | A new serial `DispatchQueue` for each step or chunk of a scan, `.utility` |
 
 **Nothing that waits for Photos may run on Swift's pool.** The pool has about one thread per core, so a few lookups that
 Photos never answers would stop saving too, without a message. That covers `fetchAssets`, `assetResources(for:)`, and
 reading a file's size. Code on the pool may only `await` them. The queues are serial, so a hanging lookup holds one thread,
-and a scan can't hold up the cards. A lookup whose task was cancelled while it waited in the queue is skipped.
+and a scan can't hold up the cards. A scan's queues are new each time, so a call that never returns holds up neither the rest
+of the scan nor the next one. A lookup whose task was cancelled while it waited in the queue is skipped.
 
 ## Piles
 
@@ -325,7 +326,7 @@ still.
 | `pixels` | Card size × `displayScale` | Cell size × `displayScale` | Cell size × `displayScale` |
 | `fill` | `false` | `true` | `false`: a square crop could hide the one thing that differs |
 | Preloading | The deck draws `session.deck.prefix(3)`, so the next two load behind the top card | None; `LazyVGrid` | None; `LazyVGrid` |
-| When it throws | Photo: keep the low-quality image if there is one, and say the full photo couldn't be loaded. Video: see "Videos" | Placeholder symbol | Placeholder symbol |
+| When it throws | Photo: keep the low-quality image if there is one, and say the full photo couldn't be loaded. Video: see "Videos" | Placeholder symbol | Placeholder symbol, also over a low-quality image if there is one |
 | Memory | Three images at most | Set the image to nil in `onDisappear`: a lazy grid may keep the cells it made | As in the bin |
 
 An item can always be decided, whether its image or video is loading, failed or never arrives.
@@ -355,7 +356,7 @@ resuming a continuation twice crashes. The `isPlayable` check runs inside the st
 | State | Card |
 |---|---|
 | Videos don't start by themselves: Reduce Motion is on, or Auto-Play Video Previews is off | The still, with a Play button that becomes Stop. Nothing is requested before the tap |
-| The same, and the still can't be loaded | A warning symbol and "This video's picture couldn't be loaded. You can still play it or decide.", which VoiceOver reads too. Where videos start by themselves, a missing still says nothing, because the video may play all the same |
+| The same, and the still can't be loaded | A warning symbol and "This video's picture couldn't be loaded. You can still play it or decide." (`deck-still-error`), which VoiceOver reads too. Where videos start by themselves, a missing still says nothing, because the video may play all the same |
 | Waiting for the player item | The still, with a progress indicator |
 | Playing | The video, with the sound button |
 | It throws, and the task wasn't cancelled | The still, if there is one, and "This video couldn't be loaded. It may be in iCloud: check your connection. You can still decide." No sound button |
@@ -458,9 +459,9 @@ of 60 × 45 (https://openradar.appspot.com/25181601).
 
 | Limit | Start | Why |
 |---|---|---|
-| `maxDistance` | 0.30 | On a Mac, versions of one photo (saved again, scaled, cropped) are 0.12 to 0.22 apart, and different photos 0.59 or more, two from the same outing included. 0.30 is nearer to the first, because a wrong group costs more than a missed one. Two real shots of one scene haven't been measured |
+| `maxDistance` | 0.30 | Measured on a Mac with 256-pixel previews. The same scene with a small hand movement: 0.17 to 0.24. With 12% zoom, a shift and a turn: 0.22 to 0.43. Two pages of different text: 0.45 or more. Different photos, two from the same outing included: 0.67 or more. 0.30 misses some of the second kind, because a wrong group costs more than a missed one. Don't go above 0.40, or pages of text come in. The movements were made by a script; two real shots of one scene haven't been measured |
 | `window` | 60 s | Long enough for "one more, please", and short enough that it's one moment |
-| `minControlDistance` | 0.5 | Below where different photos start, and above `maxDistance` |
+| `minControlDistance` | 0.5 | Far below what was measured: the checkerboard and the rings are 0.99 apart, and every picture is 1.05 or more from the checkerboard. In the simulator it's 0.00 |
 
 **Tuning.** A group of similar shots shows its `difference`, a number like 0.27. Whoever tests the app reads out the number
 of a group that's wrong, and the limit goes below it. To find what's missed, one TestFlight build gets a higher limit, and
@@ -474,12 +475,14 @@ screenshots, and nothing marks such photos in PhotoKit. That's why the whole pho
 
 In the iOS simulator every request succeeds and every fingerprint is nearly the same, so any two photos look alike. The same
 could happen on an iPhone after an update. So `Fingerprinter` never trusts one that isn't clearly different from a control
-picture, a pattern it draws itself:
-- `init?()` makes the control's fingerprint and that of a second, very different pattern. If they aren't more than
-  `minControlDistance` apart, it returns nil. That costs two requests per scan.
+picture, a black and white checkerboard it draws itself:
+- `init?()` makes the control's fingerprint and that of a second pattern, red and yellow rings. If they aren't more than
+  `minControlDistance` apart, it returns nil.
 - `fingerprint(of:)` returns nil for a picture that isn't more than `minControlDistance` from the control. That costs one
-  distance per photo, and covers a failure halfway through. A photo that really looks like the control is left out, which
-  does no harm.
+  distance per photo. A photo that really looks like the control is left out, which does no harm.
+- After every chunk the scan makes a new `Fingerprinter`, which costs two requests, and drops the chunk's fingerprints if it
+  gets nil. If Vision breaks halfway through, its fingerprints may all be the same and still differ from the control's good
+  one. Then it can't tell the two patterns apart any more either.
 
 Write both as `guard distance > limit`, so that a distance that isn't a number fails too.
 
@@ -490,7 +493,7 @@ Without a `Fingerprinter` the scan still finds exact copies, which don't depend 
 
 `startScan()` sets `.running(0)` at once. The rest is one task at `.utility` priority, away from the main actor:
 
-1. List the photos, on the scan's queue.
+1. List the photos.
 2. Find exact copies, in the three steps above.
 3. Make a `Fingerprinter`, then a `DuplicateFinder`. If there is a `Fingerprinter`, make the fingerprints of `toCompare` and
    `add` them in that order. What can't be compared, because there's no preview or no fingerprint, counts as `unchecked`.
@@ -593,7 +596,7 @@ Notes, below whatever is shown:
 | When | Text | Identifier |
 |---|---|---|
 | Access is limited | "Only the photos you've selected are scanned." | `duplicates-limited` |
-| Finished, `unchecked` > 0 | "312 photos couldn't be fully checked, mostly because they aren't completely on this iPhone. They may have copies." | `duplicates-unchecked` |
+| Finished, `unchecked` > 0 | "312 photos couldn't be fully checked, mostly because they aren't completely on this iPhone. They may have copies.", or "1 photo couldn't be fully checked, probably because it isn't completely on this iPhone. It may have copies." | `duplicates-unchecked` |
 | Finished, `comparedLooks` is false | "This iPhone can't compare how photos look right now, so only exact copies were searched for." | `duplicates-only-exact` |
 
 One group is on the screen at a time:
@@ -603,12 +606,13 @@ One group is on the screen at a time:
 | Heading | "Exact copies" and "These photos are identical.", or "Similar shots" and "These look alike, but details can differ. Look closely before you mark any." | `duplicates-kind` |
 | Count | "3 groups left" | `duplicates-left` |
 | Difference, for similar shots | "Difference 0.27" | `duplicates-difference` |
-| Each photo, whole | `PhotoImage`, a heart if it's a favorite, its dimensions, and its size if known. Tapping it makes it the keeper | `duplicates-photo` |
-| A button under it | A checkmark and "Keeping" under the keeper, which has the selected trait; "Keep this" under the others. VoiceOver says "Keep photo from …" | `duplicates-keep` |
+| Each photo, whole | `PhotoImage`, a heart if it's a favorite, its dimensions, and its size if known. Tapping it makes it the keeper. The suggested keeper comes first, then the others newest first; choosing another doesn't change the order. Every photo that gets marked has a trash can next to its dimensions | `duplicates-photo` |
+| A button under it | A checkmark and "Keeping" under the keeper, which has the selected trait; "Keep this" under the others. VoiceOver says "Keep photo from …", with the value "Number 2, stays" or "Number 2, gets marked for deletion", because photos of one group often have the same date. The accept button's value is "Keeps number 2" | `duplicates-keep` |
 | Bar at the bottom | "Mark 2 photos for deletion" (`itemCount` without the keeper), "Nothing is deleted until you confirm in the review bin.", and "Skip" | `duplicates-accept`, `duplicates-skip` |
 
 - The chosen keeper is `@State` in a view with `.id(group.id)`. If it isn't in the group any more, the suggestion counts again.
-- Accept and Skip are off for the first half second of each group. Otherwise a double tap would accept the next group unseen.
+- Accept and Skip are off for the first half second of each group, and again when a photo leaves it. Otherwise a double tap would
+  accept the next group unseen, or photos that were just about to stay.
 
 **Wording.** A screenshot counts as a photo. VoiceOver names an item "photo from …", "screenshot from …" or "video from …".
 
@@ -664,8 +668,7 @@ fails, and samples of similar shots can be added.
 - That music in another app goes on while a muted video plays. Apple documents that `.ambient` mixes with other apps, but only
   an iPhone can show it.
 - `dataSize` on an iPhone with iOS 27: it's documented, but not tried. Nor is it known if videos only in iCloud report one.
-- **Fingerprints on an iPhone**, and how far apart two real shots of one scene are. The distances above are from a Mac, and
-  from pictures of 800 to 2,000 pixels, not 256.
+- **Fingerprints on an iPhone**, and how far apart two real shots of one scene are. The distances above are from a Mac.
 - How long a scan takes on an iPhone, and whether `cancelDataRequest` stops the reading at once. Apple doesn't say how large
   the pieces of a file are.
 - What PhotoKit gives for a 256-pixel preview without the network on iOS 18 to 27. The report about it is from 2016.
