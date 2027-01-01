@@ -26,6 +26,11 @@ func itemCount(_ items: [Item]) -> String {
     return parts.isEmpty ? "0 items" : parts.joined(separator: " and ")
 }
 
+extension Double {
+    /// 0.42 is "42%".
+    var percent: String { formatted(.percent.precision(.fractionLength(0))) }
+}
+
 /// Words on a card, about what its picture can't show.
 struct CardMessage: View {
     let text: String
@@ -46,9 +51,12 @@ struct CardMessage: View {
 /// exists for UI tests and VoiceOver even while it's loading or can't be loaded.
 struct PhotoImage: View {
     let item: Item
-    /// true: a square in the bin. false: the whole photo on a deck card, with words when it can't be loaded.
+    /// true: a square in the bin. false: the whole photo.
     let fill: Bool
     let identifier: String
+    /// Only a deck card passes it, to learn that there's nothing to show. The card then also says what couldn't be loaded;
+    /// elsewhere a symbol is enough.
+    var cardHasNoPicture: Binding<Bool>? = nil
 
     @Environment(PhotoLibrary.self) private var library
     @Environment(\.displayScale) private var displayScale
@@ -72,7 +80,7 @@ struct PhotoImage: View {
                     .allowsHitTesting(false)    // a filling image would take taps outside its clipped square
                     .accessibilityHidden(true)
 
-                if saysFailed && !fill {
+                if saysFailed && cardHasNoPicture != nil {
                     CardMessage(
                         text: image == nil
                             ? "This photo couldn't be loaded. It may be in iCloud: check your connection. You can still decide."
@@ -80,6 +88,13 @@ struct PhotoImage: View {
                         identifier: "deck-card-error"
                     )
                     .padding()
+                } else if saysFailed && !fill && image != nil {
+                    // Without it, a blurry preview in a group would look like a worse photo than its copies.
+                    Image(systemName: "exclamationmark.triangle")
+                        .padding(8)
+                        .background(.thickMaterial, in: .circle)
+                        .padding(8)
+                        .accessibilityHidden(true)    // the picture's value says it
                 }
             }
             // Waits for a real size, in case the first layout pass has none.
@@ -87,11 +102,12 @@ struct PhotoImage: View {
                 await load(CGSize(width: size.width * displayScale, height: size.height * displayScale))
             }
         }
+        .onChange(of: failed && image == nil) { _, isMissing in cardHasNoPicture?.wrappedValue = isMissing }
         .onDisappear { image = nil }    // a lazy grid may keep the cells it made
     }
 
-    /// Not for the still of a video on a card: the video may play all the same, and if not, `VideoOverlay` says so.
-    private var saysFailed: Bool { failed && (fill || item.kind != .video) }
+    /// Not for the still of a video on a card: the video may play all the same, and `VideoOverlay` says what doesn't work.
+    private var saysFailed: Bool { failed && (cardHasNoPicture == nil || item.kind != .video) }
 
     private var status: String {
         if saysFailed { return "Couldn't be loaded" }

@@ -1,4 +1,4 @@
-/// Every rule about decisions, the deck, undo, the bin and the batch being deleted.
+/// Every rule about decisions, the deck, undo, the groups on offer, the bin and the batch being deleted.
 public struct ReviewSession: Sendable {
     /// What is saved. No entry means not reviewed.
     public private(set) var decisions: [String: Decision]
@@ -13,6 +13,8 @@ public struct ReviewSession: Sendable {
     private var openPile: Pile?
     /// Decided since the deck was opened, latest last. None of them had a decision before.
     private var history: [Item] = []
+    /// Groups of the last scan that weren't accepted or skipped, with all their photos
+    private var offered: [DuplicateGroup] = []
 
     public init(decisions: [String: Decision] = [:]) {
         self.decisions = decisions
@@ -61,6 +63,46 @@ public struct ReviewSession: Sendable {
         decisions[item.id] = .keep
         bin.removeAll { $0.id == item.id }
     }
+
+    // MARK: Duplicates
+
+    /// Still on offer. Shows only photos that are in the library, unchanged since the scan and not marked, and only groups
+    /// with two or more of them. One that was edited since may not be a copy any more.
+    /// Worked out each time, so read it once per body.
+    public var groups: [DuplicateGroup] {
+        offered.compactMap { group in
+            var group = group
+            group.photos.removeAll { snapshot[$0.id] != $0.item || decisions[$0.id] == .delete }
+            return group.photos.count > 1 ? group : nil
+        }
+    }
+
+    /// Replaces the groups of the last scan.
+    public mutating func offer(_ groups: [DuplicateGroup]) {
+        offered = groups
+    }
+
+    /// Keeps `keeper`, whatever it was before, and marks the other photos of `group`. Pass the group as it's on the screen:
+    /// only its photos are marked, and none that changed since the scan. Ignored unless the group is on offer and the keeper is
+    /// one of its photos, still in the library, unchanged and not in a running delete, so at least one photo always stays.
+    public mutating func accept(_ group: DuplicateGroup, keeping keeper: ScannedPhoto) {
+        let ids = Set(group.photos.filter { snapshot[$0.id] == $0.item }.map(\.id))
+        guard offered.contains(where: { $0.id == group.id }),
+              ids.contains(keeper.id), !deleting.contains(keeper.id) else { return }
+        for id in ids { decisions[id] = id == keeper.id ? .keep : .delete }
+        bin = snapshot.all.filter { decisions[$0.id] == .delete }
+        // Undo could otherwise take half of it back.
+        deck.removeAll { ids.contains($0.id) }
+        history.removeAll { ids.contains($0.id) }
+        skip(group)
+    }
+
+    /// Changes no decision.
+    public mutating func skip(_ group: DuplicateGroup) {
+        offered.removeAll { $0.id == group.id }
+    }
+
+    // MARK: Deleting
 
     /// The whole bin; [] if it's empty or a delete is running.
     public mutating func beginDelete() -> [String] {

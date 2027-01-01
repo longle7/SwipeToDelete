@@ -8,11 +8,14 @@ public struct Item: Identifiable, Hashable, Sendable {
     public let id: String
     public let created: Date?
     public let kind: Kind
+    /// Changes with every edit, and with some other things, such as a new favorite
+    public let modified: Date?
 
-    public init(id: String, created: Date?, kind: Kind = .photo) {
+    public init(id: String, created: Date?, kind: Kind = .photo, modified: Date? = nil) {
         self.id = id
         self.created = created
         self.kind = kind
+        self.modified = modified
     }
 
     /// Undated last. Ties go by id, so the order is the same in every snapshot.

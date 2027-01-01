@@ -155,6 +155,7 @@ private struct PhotoCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drag = CGSize.zero
+    @State private var hasNoPicture = false
     /// Turns false when the system cancels the drag too, which `onEnded` doesn't report.
     @GestureState private var isDragging = false
 
@@ -182,9 +183,11 @@ private struct PhotoCard: View {
     }
 
     var body: some View {
-        PhotoImage(item: item, fill: false, identifier: "deck-card")
+        PhotoImage(item: item, fill: false, identifier: "deck-card", cardHasNoPicture: $hasNoPicture)
             .overlay {
-                if item.kind == .video { VideoOverlay(item: item, isTop: isTop, isLeaving: exit != nil) }
+                if item.kind == .video {
+                    VideoOverlay(item: item, isTop: isTop, isLeaving: exit != nil, hasNoStill: hasNoPicture)
+                }
             }
             .overlay(alignment: .topTrailing) { stamp("Delete", symbol: "trash", color: .red, opacity: -lean) }
             .overlay(alignment: .topLeading) { stamp("Keep", symbol: "checkmark", color: .green, opacity: lean) }

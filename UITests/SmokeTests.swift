@@ -1,9 +1,11 @@
 import XCTest
 
 /// Runs on a new simulator that UITests/run.sh has filled with samples from 2024, next to the simulator's own photos in
-/// other months: photos of February 10, March 11-13 and July 14-16, screenshots of May 21-22, videos of March 15-16.
-/// Deleting is permanent there, so `testDeletingFromTheBin` deletes only in July, `testVideos` only the videos and the
-/// photo of February, and no other test deletes. That way the tests can run in any order.
+/// other months: photos of January 20-21 (two pairs of copies, and one that only looks like a copy), February 10, March
+/// 11-13 and July 14-16, screenshots of May 21-22, videos of March 15-16.
+/// Deleting is permanent there, so each test deletes only what no other test uses: `testDeletingFromTheBin` in July,
+/// `testDuplicates` in January, `testScreenshots` the screenshots, `testVideos` the videos and the photo of February. That
+/// way the tests can run in any order.
 @MainActor
 final class SmokeTests: XCTestCase {
     private let app = XCUIApplication()
@@ -141,6 +143,83 @@ final class SmokeTests: XCTestCase {
         screenshot("16-home-after-delete")
     }
 
+    /// Exact copies are found here as on an iPhone. How photos look can't be compared in the simulator, so there are no
+    /// similar shots. Photos 8 and 9 are there twice. Another photo 8 has the same date, size and beginning as those two, but
+    /// it says "not a copy" at the bottom.
+    func testDuplicates() {
+        launch("--fresh-progress")
+        expect("month-2024-01", value: "0 of 5 reviewed", hint: """
+            If it's 0 of 3, this simulator keeps two identical files as one photo. Then the list that run.sh printed before the \
+            tests has only three photos of January 2024, and exact copies can't be tested here.
+            """)
+        expect("home-duplicates", value: "Exact copies and similar shots").tap()
+        screenshot("41-duplicates-scanning")    // or already the first group
+        cancelScanIfInTime()
+
+        expect("duplicates-left", timeout: 120)
+        goingOnAfterFailures {
+            expect("duplicates-only-exact", hint: """
+                So the app trusts the fingerprints here. Either the check in Fingerprinter doesn't work, or this simulator makes \
+                real ones: see "UI tests" in docs/ARCHITECTURE.md.
+                """)
+            XCTAssertFalse(element("duplicates-unchecked").exists, "All files are here, so every photo can be checked")
+        }
+        expectPair("January 21", left: "2 groups left", keeping: 1)
+        screenshot("42-duplicates-pair")
+
+        // Another keeper can be chosen with a tap on the photo or on its button. Neither that nor leaving marks anything.
+        app.descendants(matching: .any).matching(identifier: "duplicates-photo").element(boundBy: 1).tap()
+        expectPair("January 21", left: "2 groups left", keeping: 2)
+        screenshot("43-duplicates-other-keeper")
+        leaveDuplicates()
+        expect("home-bin", value: "0 items")
+        expect("home-duplicates", value: "Scan finished").tap()
+        expectPair("January 21", left: "2 groups left", keeping: 1)
+        app.buttons.matching(identifier: "duplicates-keep").element(boundBy: 1).tap()
+        expectPair("January 21", left: "2 groups left", keeping: 2)
+        tapOnceEnabled("duplicates-accept")
+
+        expectPair("January 20", left: "1 group left", keeping: 1)
+        tapOnceEnabled("duplicates-skip")
+        expect("duplicates-done")
+        screenshot("44-duplicates-done")
+        expect("duplicates-open-bin").tap()
+        expectPhoto("bin-cell", "January 21")
+        expect("bin-delete", label: "Delete 1 photo")
+        leaveBin()
+        expect("duplicates-done")
+
+        // One photo 8 is marked and one is kept. The skipped pair isn't decided.
+        app.terminate()
+        launch()
+        expect("month-2024-01", value: "2 of 5 reviewed")
+        expect("home-bin", value: "1 photo")
+
+        // A new scan offers the skipped pair again, but not the accepted one. With both accepted there's nothing left.
+        expect("home-duplicates").tap()
+        expect("duplicates-left", timeout: 120)
+        expectPair("January 20", left: "1 group left", keeping: 1)
+        tapOnceEnabled("duplicates-accept")
+        expect("duplicates-done")
+        expect("duplicates-start").tap()
+        expect("duplicates-none", timeout: 120)
+        screenshot("45-duplicates-none")
+        leaveDuplicates()
+
+        expect("home-bin", value: "2 photos").tap()
+        expect("bin-rescue", label: "Keep photo from January 21, 2024*").tap()
+        expectPhoto("bin-cell", "January 20")
+        expect("bin-delete", label: "Delete 1 photo").tap()
+        answerDeleteDialog(allow: true, screenshot: "46-delete-dialog-duplicate")
+        expect("bin-empty", timeout: 60)
+        leaveBin()
+        // Of five photos only the marked 9 is gone. Both copies of 8 and the other 9 are kept, so the one that's left to
+        // review was never in a group. The screenshot has to say "not a copy".
+        expect("month-2024-01", value: "3 of 4 reviewed").tap()
+        expectDeck(left: 1, card: "January 21")
+        screenshot("47-deck-not-a-copy")
+    }
+
     /// Everything here depends on the simulator treating the two PNGs as screenshots, so no other test does.
     func testScreenshots() {
         func expectBothPiles(_ value: String, line: UInt = #line) {
@@ -149,8 +228,8 @@ final class SmokeTests: XCTestCase {
         }
         launch("--fresh-progress")
         expect("pile-screenshots", value: "0 of 2 reviewed", hint: """
-            If it's 0 items, the simulator doesn't treat the sample PNGs as screenshots. Then the list that run.sh printed before \
-            the tests doesn't show ZKINDSUBTYPE 10 for them, and "UI tests" in docs/ARCHITECTURE.md says what to do.
+            If it's 0 items, this simulator doesn't treat the sample PNGs as screenshots, as earlier ones did because of their \
+            EXIF UserComment. Then the list that run.sh printed before the tests doesn't show ZKINDSUBTYPE 10 for them.
             """)
         expect("month-2024-05", value: "0 of 2 reviewed")
 
@@ -188,8 +267,30 @@ final class SmokeTests: XCTestCase {
         leaveBin()
         expectBothPiles("2 of 2 reviewed")
         expect("home-bin", value: "0 items")
+
+        // Deleted in one pile, they're gone from both.
+        launch("--fresh-progress")
+        expect("pile-screenshots", value: "0 of 2 reviewed").tap()
+        expectDeck(left: 2, card: "May 22", kind: "screenshot")
+        expect("deck-delete").tap()
+        expectDeck(left: 1, card: "May 21", kind: "screenshot")
+        expect("deck-delete").tap()
+        expect("deck-open-bin").tap()
+        expect("bin-delete", label: "Delete 2 photos").tap()
+        answerDeleteDialog(allow: true, screenshot: "23-delete-dialog-screenshots")
+        expect("bin-empty", timeout: 60)
+        leaveBin()
+        expect("deck-empty", label: "No screenshots")
+        XCTAssertFalse(element("deck-finished").exists, "An empty pile isn't \"All done\"")
+        screenshot("24-deck-no-screenshots")
+        expect("deck-back").tap()
+        expect("pile-screenshots", value: "0 items")
+        expect("month-2024-03")    // the next month, so May would be on the screen too
+        XCTAssertFalse(element("month-2024-05").exists, "The screenshots of May are still there")
     }
 
+    /// What's checked about the sound is the button's label, so what the app believes. Whether the player is really muted,
+    /// XCUITest can't tell.
     func testVideos() {
         launch("--fresh-progress")
         expect("pile-videos", value: "0 of 2 reviewed")
@@ -216,6 +317,22 @@ final class SmokeTests: XCTestCase {
                     screenshot: "32-deck-video-sound-on",
                     otherwise: "It did play while it was muted, so this Mac may have no sound output."
                 )
+                expect("deck-sound").tap()
+                expect("deck-sound", label: "Turn sound on", hint: "The button didn't turn the sound off.")
+                _ = topVideoPlays(otherwise: "It stopped when its sound was turned off.")
+                expect("deck-sound").tap()
+                expect("deck-sound", label: "Turn sound off", hint: "The button didn't turn the sound on again.")
+            }
+        }
+
+        // Leaving with the sound on decides nothing, and the same video comes back muted.
+        expect("deck-back").tap()
+        expect("pile-videos", value: "0 of 2 reviewed").tap()
+        goingOnAfterFailures {
+            expectDeck(left: 2, card: "March 16", kind: "video")
+            if plays && topVideoPlays(otherwise: "It did play before the deck was closed with the sound on.") {
+                expect("deck-sound", label: "Turn sound on", hint: "In a reopened deck a video has to start muted.").tap()
+                expect("deck-sound", label: "Turn sound off", hint: "The button didn't turn the sound on.")
             }
         }
 
@@ -258,6 +375,11 @@ final class SmokeTests: XCTestCase {
         expect("deck-back").tap()
         expect("pile-videos", value: "2 of 2 reviewed")
         expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("home-bin", value: "1 photo and 2 videos")
+
+        app.terminate()
+        launch()
+        expect("pile-videos", value: "2 of 2 reviewed")
         expect("home-bin", value: "1 photo and 2 videos").tap()
         expect("bin-delete", label: "Delete 1 photo and 2 videos").tap()
         answerDeleteDialog(allow: true, screenshot: "36-delete-dialog-all")
@@ -266,6 +388,7 @@ final class SmokeTests: XCTestCase {
         leaveBin()
         expect("home-bin", value: "0 items")
         expect("month-2024-03", value: "0 of 3 reviewed")
+        expect("month-2024-01")    // the next month, so February would be on the screen too
         XCTAssertFalse(element("month-2024-02").exists, "The photo of February is still there")
         expect("pile-videos").tap()
         expect("deck-empty", label: "No videos")
@@ -283,8 +406,10 @@ final class SmokeTests: XCTestCase {
             .matching(NSPredicate(format: "identifier == 'home-bin' OR identifier == 'home-not-asked'")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 120), "The app shows neither Home nor that it needs photo access")
         if element("home-not-asked").exists { allowPhotoAccess() }
-        expect("home-bin", timeout: 120)
-        for id in ["month-2024-03", "month-2024-07"] where !element(id).waitForExistence(timeout: 30) {
+        XCTAssertTrue(isThere(element("home-bin"), timeout: 120), "Home doesn't show its rows")
+        for id in ["month-2024-03", "month-2024-07"] {
+            scrollHome(to: id)
+            if isThere(element(id), timeout: 30) { continue }
             let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'month-'")).allElementsBoundByIndex
             XCTFail("""
                 No \(id). Maybe the simulator didn't keep the dates of the sample photos. \
@@ -302,6 +427,15 @@ final class SmokeTests: XCTestCase {
             return XCTFail("SpringBoard has no \"Allow Full Access\" button:\n\(springboard.debugDescription)")
         }
         allow.tap()
+    }
+
+    /// A List has only the rows near the screen, so this looks for one further down and further up. The months come last.
+    private func scrollHome(to id: String) {
+        let row = element(id)
+        let isMonth = id.hasPrefix("month-")
+        for goesDown in [isMonth, isMonth, !isMonth, !isMonth] where !(row.exists && row.isHittable) {
+            if goesDown { app.swipeUp() } else { app.swipeDown() }
+        }
     }
 
     /// Drags the top card between two points given as fractions of its width. The screenshot is taken by a timer, because
@@ -333,8 +467,8 @@ final class SmokeTests: XCTestCase {
 
     /// Whether the top video plays without a tap: it has its sound button, and its picture changes again and again. Where it
     /// gets stuck tells the app's mistakes from what this Mac can't do.
-    private func topVideoPlays(screenshot name: String, otherwise hint: String, line: UInt = #line) -> Bool {
-        defer { screenshot(name) }
+    private func topVideoPlays(screenshot name: String? = nil, otherwise hint: String, line: UInt = #line) -> Bool {
+        defer { if let name { screenshot(name) } }
         guard element("deck-sound").waitForExistence(timeout: 60) else {
             let problem = if element("deck-video-error").exists {
                 "The card says that the video couldn't be loaded, so Photos gave the app nothing it can play. \(hint)"
@@ -370,6 +504,35 @@ final class SmokeTests: XCTestCase {
 
     private func leaveBin() {
         app.navigationBars["Review Bin"].buttons.firstMatch.tap()
+    }
+
+    private func leaveDuplicates() {
+        app.navigationBars["Duplicates"].buttons.firstMatch.tap()
+    }
+
+    /// Cancels the scan and starts another one. The scan of so few photos may be over before the tap. Then this checks
+    /// nothing, and there's no picture of the cancelled scan. Either way a scan or its result is on the screen afterwards.
+    private func cancelScanIfInTime() {
+        let cancel = element("duplicates-cancel")
+        // `cancel.tap()` would fail if the button went away meanwhile, so this taps the place where it was.
+        guard cancel.exists, let frame = try? cancel.snapshot().frame else { return }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "Cancel was tapped, but the scan goes on")
+        if element("duplicates-start").waitForExistence(timeout: 5) {
+            screenshot("48-duplicates-cancelled")
+            expect("duplicates-start").tap()
+        } else {
+            // Too late, so the tap may have hit something of the first group.
+            launch("--fresh-progress")
+            expect("home-duplicates").tap()
+        }
+    }
+
+    /// Accept and Skip are off for the first half second of each group.
+    private func tapOnceEnabled(_ id: String, line: UInt = #line) {
+        let button = expect(id, line: line)
+        XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 30), "\(id) stays off", line: line)
+        button.tap()
     }
 
     /// Answers Apple's question before a deletion. Which process shows it and what its buttons say isn't documented, so this
@@ -410,14 +573,21 @@ final class SmokeTests: XCTestCase {
             .matching(NSCompoundPredicate(andPredicateWithSubpredicates: conditions)).firstMatch
     }
 
-    /// Waits for that element. The limits are long because a CI simulator can be very slow; they cost time only on failure.
+    /// Looks once before it waits, because XCTest waits at least a second, even for what's there already.
+    private func isThere(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        element.exists || element.waitForExistence(timeout: timeout)
+    }
+
+    /// Waits for that element, and scrolls to it if it's a row of Home. The limits are long because a CI simulator can be very
+    /// slow; they cost time only on failure.
     @discardableResult
     private func expect(
         _ id: String, label: String? = nil, value: String? = nil, hint: String = "", timeout: TimeInterval = 30,
         file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         let match = element(id, label: label, value: value)
-        if !match.waitForExistence(timeout: timeout) {
+        if id.hasPrefix("home-") || id.hasPrefix("pile-") || id.hasPrefix("month-") { scrollHome(to: id) }
+        if !isThere(match, timeout: timeout) {
             let wanted = [label, value].compactMap { $0 }.joined(separator: ", ")
             let seen = app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
                 .map { "\($0.label), \($0.value ?? "")" }
@@ -434,19 +604,30 @@ final class SmokeTests: XCTestCase {
         expectPhoto("deck-card", day, kind: kind, hint: hint, file: file, line: line)
     }
 
-    /// Waits for a "deck-card" or "bin-cell" and for its picture, so that no screenshot shows a spinner. `kind` is "photo",
-    /// "screenshot" or "video"; a video's picture is its still.
+    /// The group on the screen has two photos of this day, and the first or second one is shown as the keeper.
+    private func expectPair(_ day: String, left: String, keeping number: Int, line: UInt = #line) {
+        expect("duplicates-left", label: left, line: line)
+        expect("duplicates-kind", label: "Exact copies", line: line)
+        expectPhoto("duplicates-photo", day, line: line)
+        expect("duplicates-accept", label: "*Mark 1 photo for deletion", value: "Keeps number \(number)", line: line)
+        let keepers = app.buttons.matching(identifier: "duplicates-keep").allElementsBoundByIndex.map { $0.isSelected }
+        XCTAssertEqual(keepers, [number == 1, number == 2], "Which photos of the group are shown as the keeper", line: line)
+    }
+
+    /// Waits for every "deck-card", "bin-cell" or "duplicates-photo" of this day and for its picture, so that no screenshot
+    /// shows a spinner. `kind` is "photo", "screenshot" or "video"; a video's picture is its still.
     private func expectPhoto(
         _ id: String, _ day: String, kind: String = "photo", hint: String = "",
         file: StaticString = #filePath, line: UInt = #line
     ) {
         let label = "\(kind) from \(day), 2024*"
-        let photo = expect(id, label: label, hint: hint, file: file, line: line)
+        expect(id, label: label, hint: hint, file: file, line: line)
+        let loading = element(id, label: label, value: "Loading")
         XCTAssertTrue(
-            element(id, label: label, value: "Loading").waitForNonExistence(timeout: 60),
+            !loading.exists || loading.waitForNonExistence(timeout: 60),
             "\(id): the picture of \(day) is still loading after a minute", file: file, line: line
         )
-        XCTAssertEqual(photo.value as? String ?? "", "", "\(id): no picture of \(day)", file: file, line: line)
+        XCTAssertFalse(element(id, label: label, value: "?*").exists, "\(id): no picture of \(day)", file: file, line: line)
     }
 
     /// Saved to the "screenshots" artifact of the CI run: the only way to see the app without a Mac. It shows the whole

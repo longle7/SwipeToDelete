@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     private enum Route: Hashable {
         case deck(Pile, title: String)
+        case duplicates
         case bin
     }
 
@@ -21,6 +22,8 @@ struct HomeView: View {
                     switch route {
                     case .deck(let pile, let title):
                         DeckView(pile: pile, title: title) { path = [route, .bin] }
+                    case .duplicates:
+                        DuplicatesView { path = [route, .bin] }
                     case .bin:
                         BinView()
                     }
@@ -138,6 +141,10 @@ struct HomeView: View {
             }
 
             Section {
+                DuplicatesRow {
+                    if library.scan == .idle { library.startScan() }
+                    path = [.duplicates]
+                }
                 row("Screenshots", .screenshots, identifier: "pile-screenshots")
                 row("Videos", .videos, identifier: "pile-videos")
             }
@@ -198,28 +205,61 @@ private struct PileRow: View {
     var body: some View {
         let items = library.session.items(in: pile)
         let reviewed = library.session.reviewedCount(in: items)
-        let progress = items.isEmpty
-            ? itemCount(items)
-            : "\(reviewed.formatted()) of \(items.count.formatted()) reviewed"
+        HomeRow(
+            title: title,
+            detail: items.isEmpty ? itemCount(items) : "\(reviewed.formatted()) of \(items.count.formatted()) reviewed",
+            fraction: items.isEmpty ? nil : Double(reviewed) / Double(items.count),
+            identifier: identifier,
+            open: open
+        )
+    }
+}
+
+/// A view of its own because `scan` changes often, and only this row should be drawn again.
+private struct DuplicatesRow: View {
+    let open: () -> Void
+
+    @Environment(PhotoLibrary.self) private var library
+
+    var body: some View {
+        HomeRow(title: "Duplicates", detail: detail, fraction: nil, identifier: "home-duplicates", open: open)
+    }
+
+    private var detail: String {
+        switch library.scan {
+        case .idle: "Exact copies and similar shots"
+        case .running(let progress): "Scanning, \(progress.percent)"
+        case .finished: "Scan finished"
+        }
+    }
+}
+
+private struct HomeRow: View {
+    let title: String
+    let detail: String
+    /// nil: no bar
+    let fraction: Double?
+    let identifier: String
+    let open: () -> Void
+
+    var body: some View {
         Button(action: open) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .font(.headline)
                         .foregroundStyle(Color.primary)
-                    Text(progress)
+                    Text(detail)
                         .font(.subheadline)
                         .foregroundStyle(Color.secondary)
-                    if !items.isEmpty {
-                        ProgressView(value: Double(reviewed), total: Double(items.count))
-                    }
+                    if let fraction { ProgressView(value: fraction) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Chevron()
             }
         }
         .accessibilityLabel(title)
-        .accessibilityValue(progress)
+        .accessibilityValue(detail)
         .accessibilityIdentifier(identifier)
     }
 }
