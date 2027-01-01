@@ -244,28 +244,32 @@ An item can always be decided, whether its image or video is loading, failed or 
 
 ## Videos
 
-**The card owns its player.** It asks for one only while it's the top card and the app isn't in the background, in one
-`.task(id:)` on that condition. That task makes the player, plays it, and pauses it when it ends. SwiftUI cancels it when the
-card is decided, another card comes on top (Undo), the card leaves the deck, or the deck closes, so every way of stopping is one
-piece of code. A card behind the top one shows only its still: no player, no sound, no download.
+**The card owns its player.** It asks for one only while it's the top card, the app isn't in the background, and videos start by
+themselves or Play was tapped, in one `.task(id:)` on that condition. That task makes the player, plays it, and pauses it the
+moment it's cancelled. SwiftUI cancels it when the card is decided, another card comes on top (Undo), the card leaves the deck,
+or the deck closes, so every way of stopping is one piece of code. A decided card keeps its last picture while it flies off. A
+card behind the top one shows only its still: no player, no sound, and no request for the video. Its still may come from iCloud.
 
 - **Always muted at first:** each time a card becomes the top one, it gets a new `AVPlayer` with `isMuted = true`, starting at
   the beginning. After the `await` for the player item, check for cancellation before playing.
 - **Picture:** an `AVPlayerLayer` in a small `UIViewRepresentable`, over the still and with hit testing off. Not `VideoPlayer`:
   its controls would catch the swipes.
-- **Loops:** at `didPlayToEndTimeNotification` it starts again. From then on `preventsDisplaySleepDuringVideoPlayback` is false,
-  so an iPhone left on the table still locks.
+- **Loops:** at `didPlayToEndTimeNotification` it goes back to the start. `actionAtItemEnd = .none` keeps it playing, so nothing
+  calls `play()` after a stop. From then on `preventsDisplaySleepDuringVideoPlayback` is false, so an iPhone left on the table
+  still locks.
 - `allowsExternalPlayback = false`, so someone mirroring their screen doesn't send the video itself to the TV.
 
 `playerItem(for:)` allows network access, with `.automatic` delivery. It throws if PhotoKit gives no item, or if
-`item.asset.load(.isPlayable)` is false or throws. Cancelling the calling task cancels the request and returns at once, even if
-PhotoKit never answers. Use a stream, as `images` does: ending it twice is harmless, and resuming a continuation twice crashes.
+`item.asset.load(.isPlayable)` is false or throws. Cancelling the calling task cancels the request and throws
+`CancellationError` at once, even if PhotoKit never answers. Use a stream, as `images` does: ending it twice is harmless, and
+resuming a continuation twice crashes. The `isPlayable` check runs inside the stream too, because it may not stop when cancelled.
 
 | State | Card |
 |---|---|
+| Videos don't start by themselves: Reduce Motion is on, or Auto-Play Video Previews is off | The still, with a Play button that becomes Stop. Nothing is requested before the tap |
 | Waiting for the player item | The still, with a progress indicator |
 | Playing | The video, with the sound button |
-| It throws | The still, if there is one, and "This video couldn't be loaded. It may be in iCloud: check your connection. You can still decide." No sound button |
+| It throws, and the task wasn't cancelled | The still, if there is one, and "This video couldn't be loaded. It may be in iCloud: check your connection. You can still decide." No sound button |
 | No answer after 15 seconds | The same message, but it goes on waiting. If the video comes after all, the message goes and it plays |
 | The connection drops halfway | The picture stops |
 
@@ -338,6 +342,7 @@ quit, and launch again without it.
 | Files | Dated | Shows |
 |---|---|---|
 | Six JPEGs | March and July 2024, three each | The months |
+| One JPEG | February 2024 | A photo deleted together with a video. It has its own month, so the other counts don't change |
 | Two short MP4s with sound, `creation_time` set | March 2024 | March still counts 3, while the video's VoiceOver label says March 2024. Without the label, a lost date would pass the test too. The second one shows that sound is off again |
 | Two PNGs, with the EXIF `UserComment` "Screenshot" | May 2024 | One decision in two piles |
 

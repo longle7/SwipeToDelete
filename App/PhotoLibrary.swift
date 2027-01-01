@@ -1,3 +1,4 @@
+import AVFoundation
 import Core
 import Observation
 import os
@@ -97,8 +98,8 @@ final class PhotoLibrary {
 
     // MARK: Decisions
 
-    func openDeck(_ id: Month.ID) {
-        session.openDeck(id)
+    func openDeck(_ pile: Pile) {
+        session.openDeck(pile)
     }
 
     func decide(_ decision: Decision, _ item: Item) {
@@ -177,7 +178,7 @@ final class PhotoLibrary {
         }
     }
 
-    /// `deleted` holds only photos that were handed to PhotoKit and that it says it deleted. One that couldn't be found
+    /// `deleted` holds only items that were handed to PhotoKit and that it says it deleted. One that couldn't be found
     /// isn't among them: with limited access it may just be deselected, and then its mark must stay.
     nonisolated private static func delete(
         _ ids: [String]
@@ -197,41 +198,133 @@ final class PhotoLibrary {
         }
     }
 
-    // MARK: Images
+    // MARK: Images and videos
 
     /// Yields a quick low-quality image if there is one, then the full one, and ends. Throws if the full one can't be
-    /// loaded. Ending the task that reads the stream cancels the request.
+    /// loaded. Ending the task that reads the stream cancels the request. A video gives a still.
     func images(for item: Item, pixels: CGSize, fill: Bool) -> AsyncThrowingStream<UIImage, Error> {
+        Self.request(item) { asset, images in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .opportunistic
+            options.isNetworkAccessAllowed = true
+            return PHImageManager.default().requestImage(
+                for: asset, targetSize: pixels, contentMode: fill ? .aspectFill : .aspectFit, options: options
+            ) { image, info in
+                if let image { images.yield(image) }
+                if let error = info?[PHImageErrorKey] as? Error {
+                    images.finish(throwing: error)
+                } else if info?[PHImageResultIsDegradedKey] as? Bool != true {
+                    images.finish(throwing: image == nil ? CocoaError(.fileReadUnknown) : nil)
+                }
+            }
+        }
+    }
+
+    /// Throws if the video can't be loaded or played. Cancelling the task cancels the request and throws at once, even if
+    /// PhotoKit never answers.
+    func playerItem(for item: Item) async throws -> AVPlayerItem {
+        let answers: AsyncThrowingStream<AVPlayerItem, Error> = Self.request(item) { asset, answers in
+            let options = PHVideoRequestOptions()
+            options.deliveryMode = .automatic
+            options.isNetworkAccessAllowed = true
+            return PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, info in
+                guard let playerItem else {
+                    answers.finish(throwing: info?[PHImageErrorKey] as? Error ?? CocoaError(.fileReadUnknown))
+                    return
+                }
+                // Checked here, not by the reader of the stream, who would then have to wait for it after cancelling.
+                Task { @MainActor in
+                    do {
+                        guard try await playerItem.asset.load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
+                        answers.yield(playerItem)
+                        answers.finish()
+                    } catch {
+                        answers.finish(throwing: error)
+                    }
+                }
+            }
+        }
+        // A cancelled stream just ends.
+        guard let playerItem = try await answers.first(where: { _ in true }) else { throw CancellationError() }
+        return playerItem
+    }
+
+    /// In bytes. nil if unknown, such as for a video that's only in iCloud before iOS 27, and for photos. Never downloads.
+    func fileSize(of item: Item) async -> Int64? {
+        guard item.kind == .video else { return nil }
+        let sizes: AsyncThrowingStream<Int64, Error> = Self.request(item) { asset, sizes in
+            if let size = Self.dataSize(of: asset), size > 0 {
+                sizes.yield(size)
+                sizes.finish()
+                return nil
+            }
+            let options = PHVideoRequestOptions()
+            options.deliveryMode = .highQualityFormat    // the others may give a smaller copy
+            options.isNetworkAccessAllowed = false
+            return PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { video, _, _ in
+                let video = video as? AVURLAsset    // nil for slow motion, which is a composition
+                // PhotoKit doesn't say which thread this is, and asking for the size reads the disk.
+                Task.detached {
+                    // The app may only be able to read the file while it has the video.
+                    let size = withExtendedLifetime(video) {
+                        try? video?.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    }
+                    if let size { sizes.yield(Int64(size)) }
+                    sizes.finish()
+                }
+            }
+        }
+        return try? await sizes.first { $0 > 0 }
+    }
+
+    /// `PHAssetResource.dataSize` is public from iOS 27 but missing from Xcode 26. With Xcode 27, use the property itself.
+    nonisolated private static func dataSize(of asset: PHAsset) -> Int64? {
+        guard #available(iOS 27, *) else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        let edited = resources.first { $0.type == .fullSizeVideo }
+        guard let video = edited ?? resources.first(where: { $0.type == .video }),
+              video.responds(to: Selector(("dataSize"))) else { return nil }
+        return (video.value(forKey: "dataSize") as? NSNumber)?.int64Value
+    }
+
+    /// Looks up the asset, lets `start` make one PhotoKit request for it, and streams the answer. Both run off the main
+    /// thread. Ending the task that reads the stream ends it at once and cancels the request. `start` returns nil if it
+    /// answered without one.
+    nonisolated private static func request<Answer: Sendable>(
+        _ item: Item,
+        start: @escaping @Sendable (PHAsset, AsyncThrowingStream<Answer, Error>.Continuation) -> PHImageRequestID?
+    ) -> AsyncThrowingStream<Answer, Error> {
         AsyncThrowingStream { continuation in
             let request = OSAllocatedUnfairLock<PHImageRequestID?>(initialState: nil)
             // Detached, because looking up the asset blocks.
-            let start = Task.detached(priority: .userInitiated) {
+            let task = Task.detached(priority: .userInitiated) {
                 let found = PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil)
                 guard let asset = found.firstObject else {
                     continuation.finish(throwing: CocoaError(.fileNoSuchFile))
                     return
                 }
-                let options = PHImageRequestOptions()
-                options.deliveryMode = .opportunistic
-                options.isNetworkAccessAllowed = true
-                let id = PHImageManager.default().requestImage(
-                    for: asset, targetSize: pixels, contentMode: fill ? .aspectFill : .aspectFit, options: options
-                ) { image, info in
-                    if let image { continuation.yield(image) }
-                    if let error = info?[PHImageErrorKey] as? Error {
-                        continuation.finish(throwing: error)
-                    } else if info?[PHImageResultIsDegradedKey] as? Bool != true {
-                        continuation.finish(throwing: image == nil ? CocoaError(.fileReadUnknown) : nil)
-                    }
-                }
+                guard let id = start(asset, continuation) else { return }
                 // Stored before the check, and read after the cancel below, so one of the two always cancels the request.
                 request.withLock { $0 = id }
                 if Task.isCancelled { PHImageManager.default().cancelImageRequest(id) }
             }
-            continuation.onTermination = { _ in
-                start.cancel()
+            continuation.onTermination = { termination in
+                // An answered request is left alone: a video that's playing may still be using it.
+                guard case .cancelled = termination else { return }
+                task.cancel()
                 if let id = request.withLock({ $0 }) { PHImageManager.default().cancelImageRequest(id) }
             }
+        }
+    }
+}
+
+private extension Item.Kind {
+    /// nil for what the app doesn't show, such as audio
+    init?(_ asset: PHAsset) {
+        switch asset.mediaType {
+        case .video: self = .video
+        case .image: self = asset.mediaSubtypes.contains(.photoScreenshot) ? .screenshot : .photo
+        default: return nil
         }
     }
 }
@@ -256,20 +349,21 @@ private final class LibraryReader: NSObject, PHPhotoLibraryChangeObserver, @unch
     var onChange: Handler?
 
     private let queue = DispatchQueue(label: "LibraryReader", qos: .userInitiated)
-    private var photos: PHFetchResult<PHAsset>?
+    private var assets: PHFetchResult<PHAsset>?
     private var hasFullAccess = false
     private var isRebuildQueued = false
 
     /// Call it only once there's access: the first reading also starts listening for changes.
     func read(then handler: @escaping Handler) {
         queue.async { [self] in
-            if photos == nil { PHPhotoLibrary.shared().register(self) }
-            // Access can change during the fetch. Missing photos count as deleted only if it was full before and after.
+            if assets == nil { PHPhotoLibrary.shared().register(self) }
+            // Access can change during the fetch. Missing items count as deleted only if it was full before and after.
             let hadFullAccess = Self.isAccessFull
-            // Images only. Whoever makes videos markable must add them here, or their marks get forgotten.
+            // One fetch for every kind. If each had its own, one that failed and came back empty would look as if everything
+            // of that kind had been deleted, and its marks would be forgotten.
             let options = PHFetchOptions()
             options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-            photos = PHAsset.fetchAssets(with: .image, options: options)
+            assets = PHAsset.fetchAssets(with: options)
             hasFullAccess = hadFullAccess && Self.isAccessFull
             deliver(to: handler)
         }
@@ -277,9 +371,9 @@ private final class LibraryReader: NSObject, PHPhotoLibraryChangeObserver, @unch
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
         queue.async { [self] in
-            guard let photos, let details = changeInstance.changeDetails(for: photos) else { return }
-            self.photos = details.fetchResultAfterChanges
-            // Never turns true here: a change from before full access was given may still lack photos.
+            guard let assets, let details = changeInstance.changeDetails(for: assets) else { return }
+            self.assets = details.fetchResultAfterChanges
+            // Never turns true here: a change from before full access was given may still lack items.
             hasFullAccess = hasFullAccess && Self.isAccessFull
             // Goes behind the changes already waiting, so that they share one rebuild.
             guard !isRebuildQueued, let onChange else { return }
@@ -295,8 +389,9 @@ private final class LibraryReader: NSObject, PHPhotoLibraryChangeObserver, @unch
 
     private func deliver(to handler: @escaping Handler) {
         var items: [Item] = []
-        photos?.enumerateObjects { asset, _, _ in
-            items.append(Item(id: asset.localIdentifier, created: asset.creationDate))
+        assets?.enumerateObjects { asset, _, _ in
+            guard let kind = Item.Kind(asset) else { return }
+            items.append(Item(id: asset.localIdentifier, created: asset.creationDate, kind: kind))
         }
         let snapshot = LibrarySnapshot(items)
         let hasFullAccess = hasFullAccess

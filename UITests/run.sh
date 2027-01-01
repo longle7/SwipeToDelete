@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs the UI smoke tests on a fresh simulator with sample photos. Needs a Mac (CI). The tests allow photo access
-# themselves: `simctl privacy grant` has no effect here.
+# Runs the UI smoke tests on a fresh simulator with sample photos and videos. Needs a Mac (CI). The tests allow photo
+# access themselves: `simctl privacy grant` has no effect here.
 # Screenshots end up in $OUT/screenshots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,6 +25,10 @@ for _ in $(seq 40); do
   [ "$idle" -ge 60 ] && break
   sleep 3
 done
+# What the simulator made of each sample, which the tests depend on: ZKIND 1 is a video, ZKINDSUBTYPE 10 a screenshot.
+sqlite3 -readonly -header "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Media/PhotoData/Photos.sqlite" \
+  "select ZFILENAME, ZKIND, ZKINDSUBTYPE, datetime(ZDATECREATED + 978307200, 'unixepoch') as created from ZASSET" \
+  || echo "Couldn't read the simulator's photo database"
 
 status=0
 xcodebuild test-without-building -project SwipeToDelete.xcodeproj -scheme SwipeToDelete -destination "id=$device" \

@@ -36,6 +36,35 @@ private func date(_ text: String) -> Date { try! Date(text, strategy: .iso8601) 
     #expect(library.months.map { $0.items.map(\.id) } == [["first-moment"], ["second-before"]])
 }
 
+@Test func everyKindIsInItsPiles() {
+    let nov = date("2026-11-15T12:00:00Z"), dec = date("2026-12-15T12:00:00Z")
+    let library = LibrarySnapshot([
+        Item(id: "undated-video", created: nil, kind: .video),
+        Item(id: "undated-shot", created: nil, kind: .screenshot),
+        Item(id: "old-shot", created: nov, kind: .screenshot),
+        Item(id: "photo", created: nov - 60),
+        Item(id: "old-video", created: nov - 30, kind: .video),
+        Item(id: "shot", created: dec, kind: .screenshot),
+        Item(id: "video", created: date("2027-01-15T12:00:00Z"), kind: .video),
+    ], calendar: calendar())
+    // No January: a month with only a video in it isn't a month to review.
+    #expect(library.months.map(\.id) == ["2026-12", "2026-11", "undated"])
+    #expect(library.months.map { $0.items.map(\.id) } == [["shot"], ["old-shot", "photo"], ["undated-shot"]])
+    #expect(library.items(in: .month("2026-11")).map(\.id) == ["old-shot", "photo"])
+    #expect(library.items(in: .month("undated")).map(\.id) == ["undated-shot"])
+    #expect(library.items(in: .month("2027-01")).isEmpty)
+    #expect(library.items(in: .screenshots).map(\.id) == ["shot", "old-shot", "undated-shot"])
+    #expect(library.items(in: .videos).map(\.id) == ["video", "old-video", "undated-video"])
+    #expect(library["undated-video"]?.kind == .video)
+}
+
+/// If it counted as empty, marks of items deleted elsewhere would stay.
+@Test func aLibraryOfOnlyVideosIsNotEmpty() {
+    let library = LibrarySnapshot([Item(id: "video", created: nil, kind: .video)])
+    #expect(!library.isEmpty)
+    #expect(library.months.isEmpty)
+}
+
 /// Two months with one id would open the wrong deck.
 @Test(arguments: [Calendar.Identifier.gregorian, .japanese, .buddhist, .islamicUmmAlQura, .hebrew, .chinese])
 func everyMonthHasItsOwnID(_ identifier: Calendar.Identifier) {
